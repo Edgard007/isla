@@ -1,6 +1,7 @@
 pub mod media;
-pub mod volume;
 pub mod microphone;
+pub mod peripheral;
+pub mod volume;
 
 use anyhow::Result;
 use crossbeam_channel::Sender;
@@ -12,8 +13,11 @@ pub enum ModuleEvent {
     Media(media::MediaState),
     Volume(volume::VolumeState),
     Microphone(microphone::MicState),
+    Peripheral(Vec<peripheral::PeripheralDevice>),
     /// Request: show island for N ms (notification event)
-    ShowBriefly { ms: u64 },
+    ShowBriefly {
+        ms: u64,
+    },
 }
 
 /// Common interface every module must implement.
@@ -26,37 +30,33 @@ pub trait IslandModule: Send + 'static {
     fn stop(&mut self);
 }
 
-/// Creates and optionally starts all Phase-1 modules based on the config.
+/// Creates and starts all configured modules.
+/// Returns the running modules; call `stop()` on each before process exit.
 pub fn build_modules(
     cfg: &crate::config::ModulesConfig,
     tx: Sender<ModuleEvent>,
 ) -> Vec<Box<dyn IslandModule>> {
-    let mut modules: Vec<Box<dyn IslandModule>> = Vec::new();
+    let mut candidates: Vec<Box<dyn IslandModule>> = Vec::new();
 
     if cfg.media {
-        let mut m = Box::new(media::MediaModule::new());
-        if let Err(e) = m.start(tx.clone()) {
-            warn!("Media module failed to start: {e:#}");
-        } else {
-            modules.push(m);
-        }
+        candidates.push(Box::new(media::MediaModule::new()));
     }
     if cfg.volume {
-        let mut m = Box::new(volume::VolumeModule::new());
-        if let Err(e) = m.start(tx.clone()) {
-            warn!("Volume module failed to start: {e:#}");
-        } else {
-            modules.push(m);
-        }
+        candidates.push(Box::new(volume::VolumeModule::new()));
     }
     if cfg.microphone {
-        let mut m = Box::new(microphone::MicModule::new());
-        if let Err(e) = m.start(tx.clone()) {
-            warn!("Microphone module failed to start: {e:#}");
-        } else {
-            modules.push(m);
-        }
+        candidates.push(Box::new(microphone::MicModule::new()));
+    }
+    if cfg.peripherals {
+        candidates.push(Box::new(peripheral::PeripheralModule::new()));
     }
 
-    modules
+    let mut started = Vec::with_capacity(candidates.len());
+    for mut m in candidates {
+        match m.start(tx.clone()) {
+            Ok(()) => started.push(m),
+            Err(e) => warn!("{} failed to start: {e:#}", m.name()),
+        }
+    }
+    started
 }

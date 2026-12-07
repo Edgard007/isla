@@ -1,7 +1,7 @@
 mod window;
 pub use window::*;
 
-use crate::config::{GlassLevel, IslandConfig, ModulesConfig};
+use crate::config::IslandConfig;
 
 /// In-memory settings state mirroring the config, used by the settings UI.
 #[derive(Clone)]

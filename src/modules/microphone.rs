@@ -1,15 +1,15 @@
+use super::{IslandModule, ModuleEvent};
 use anyhow::Result;
 use crossbeam_channel::Sender;
 use std::sync::mpsc;
 use tracing::{error, info};
 use windows::Win32::{
     Media::Audio::{
-        Endpoints::IAudioEndpointVolume,
-        IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eConsole,
+        eCapture, eConsole, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator,
+        MMDeviceEnumerator,
     },
-    System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, CoInitializeEx, COINIT_MULTITHREADED},
+    System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED},
 };
-use super::{IslandModule, ModuleEvent};
 
 #[derive(Debug, Clone)]
 pub struct MicState {
@@ -21,11 +21,15 @@ pub struct MicModule {
 }
 
 impl MicModule {
-    pub fn new() -> Self { Self { stop_tx: None } }
+    pub fn new() -> Self {
+        Self { stop_tx: None }
+    }
 }
 
 impl IslandModule for MicModule {
-    fn name(&self) -> &'static str { "microphone" }
+    fn name(&self) -> &'static str {
+        "microphone"
+    }
 
     fn start(&mut self, tx: Sender<ModuleEvent>) -> Result<()> {
         let (stop_tx, stop_rx) = mpsc::sync_channel::<()>(1);
@@ -44,13 +48,16 @@ impl IslandModule for MicModule {
     }
 
     fn stop(&mut self) {
-        if let Some(tx) = self.stop_tx.take() { let _ = tx.try_send(()); }
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.try_send(());
+        }
     }
 }
 
 fn get_mic_endpoint() -> Result<IAudioEndpointVolume> {
     unsafe {
-        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
+        let en: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
         let dev = en.GetDefaultAudioEndpoint(eCapture, eConsole)?;
         let ep: IAudioEndpointVolume = dev.Activate(CLSCTX_INPROC_SERVER, None)?;
         Ok(ep)
@@ -59,13 +66,17 @@ fn get_mic_endpoint() -> Result<IAudioEndpointVolume> {
 
 fn mic_thread(tx: Sender<ModuleEvent>, stop_rx: mpsc::Receiver<()>) -> Result<()> {
     // SAFETY: single COM init for this thread.
-    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()?; }
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+    }
 
     let mut last_muted = false;
     let mut first = true;
 
     loop {
-        if stop_rx.try_recv().is_ok() { break; }
+        if stop_rx.try_recv().is_ok() {
+            break;
+        }
 
         if let Ok(ep) = get_mic_endpoint() {
             if let Ok(muted) = unsafe { ep.GetMute().map(|b| b.as_bool()) } {

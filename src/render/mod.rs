@@ -4,7 +4,6 @@ pub use pipeline::*;
 use anyhow::Result;
 use std::sync::Arc;
 use wgpu::*;
-use crate::config::GlassLevel;
 
 /// Top-level renderer. Holds an Arc<Window> so the surface lifetime is 'static.
 pub struct Renderer {
@@ -16,7 +15,6 @@ pub struct Renderer {
     pub surface: Surface<'static>,
     pub surface_config: SurfaceConfiguration,
     pub glass: pipeline::GlassPipeline,
-    pub glass_level: GlassLevel,
 }
 
 impl Renderer {
@@ -24,7 +22,7 @@ impl Renderer {
     /// for the surface.  The window is kept alive by the Arc stored in `_window`.
     pub async fn new(
         window: Arc<winit::window::Window>,
-        glass_level: GlassLevel,
+        _glass_level: crate::config::GlassLevel,
     ) -> Result<Self> {
         let instance = Instance::new(InstanceDescriptor {
             backends: Backends::DX12 | Backends::VULKAN,
@@ -35,9 +33,8 @@ impl Renderer {
         // SAFETY: Arc<Window> keeps the window alive for the entire lifetime of this
         // Renderer. We transmute the surface's borrow lifetime to 'static because the
         // window is stored in _window and will be dropped last (fields drop in order).
-        let surface: Surface<'static> = unsafe {
-            std::mem::transmute(instance.create_surface(window.as_ref())?)
-        };
+        let surface: Surface<'static> =
+            unsafe { std::mem::transmute(instance.create_surface(window.as_ref())?) };
 
         let adapter = instance
             .request_adapter(&RequestAdapterOptions {
@@ -80,7 +77,7 @@ impl Renderer {
         };
         surface.configure(&device, &surface_config);
 
-        let glass = pipeline::GlassPipeline::new(&device, format, &glass_level)?;
+        let glass = pipeline::GlassPipeline::new(&device, format, &_glass_level)?;
 
         Ok(Self {
             device,
@@ -89,12 +86,13 @@ impl Renderer {
             surface,
             surface_config,
             glass,
-            glass_level,
         })
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
-        if width == 0 || height == 0 { return; }
+        if width == 0 || height == 0 {
+            return;
+        }
         self.surface_config.width = width;
         self.surface_config.height = height;
         self.surface.configure(&self.device, &self.surface_config);
@@ -116,11 +114,15 @@ impl Renderer {
             }
             Err(e) => anyhow::bail!("Surface error: {e}"),
         };
-        let view = output.texture.create_view(&TextureViewDescriptor::default());
+        let view = output
+            .texture
+            .create_view(&TextureViewDescriptor::default());
 
-        let mut enc = self.device.create_command_encoder(&CommandEncoderDescriptor {
-            label: Some("isla-frame"),
-        });
+        let mut enc = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("isla-frame"),
+            });
 
         self.glass.update_uniforms(&self.queue, uniforms);
 

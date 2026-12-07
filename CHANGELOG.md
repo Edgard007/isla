@@ -15,5 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Glass levels: Performance (flat tint), Basic (DWM acrylic), High (screen capture)
 - Single-instance guard via Win32 named mutex
 - Autostart support via HKCU Run registry key
+- Peripheral battery module (HID++ 2.0): Logitech Unifying/Bolt/Lightspeed receivers,
+  per-device battery percentage, low-battery alert at <=15%, graceful handling when
+  G HUB holds exclusive access to the receiver
+
+### Fixed
+- 100% CPU usage when island was hidden: replaced unconditional ControlFlow::Poll with
+  ControlFlow::WaitUntil(now + 8ms) when fully hidden
 
 [Unreleased]: https://github.com/Edgard007/isla/compare/HEAD...HEAD
