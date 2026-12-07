@@ -257,6 +257,11 @@ fn run() -> Result<()> {
                     ModuleEvent::Volume(s) => island_state.volume = Some(s.clone()),
                     ModuleEvent::Microphone(s) => island_state.mic = Some(s.clone()),
                     ModuleEvent::Peripheral(devs) => island_state.peripherals = devs.clone(),
+                    ModuleEvent::Battery(s) => island_state.battery = Some(s.clone()),
+                    ModuleEvent::Stats(s) => island_state.stats = Some(s.clone()),
+                    ModuleEvent::Timer(s) => island_state.timer = Some(s.clone()),
+                    ModuleEvent::Clipboard(s) => island_state.clipboard = Some(s.clone()),
+                    ModuleEvent::Brightness(s) => island_state.brightness = Some(s.clone()),
                     ModuleEvent::ShowBriefly { ms } => {
                         let show_ms = if *ms > 0 {
                             *ms
@@ -542,6 +547,17 @@ fn handle_actions(
                 if let Err(e) = modules::microphone::toggle_mic_mute() {
                     warn!("Toggle mic: {e:#}");
                 }
+            }
+            IslandAction::SetBrightness(lvl) => {
+                if let Err(e) = modules::brightness::set_brightness(lvl) {
+                    warn!("Set brightness: {e:#}");
+                }
+            }
+            IslandAction::TimerStart { secs, label } => {
+                modules::timer::start_timer(secs, label);
+            }
+            IslandAction::TimerStop => {
+                modules::timer::stop_timer();
             }
             IslandAction::OpenSettings => {
                 settings.open = true;

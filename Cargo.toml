@@ -101,6 +101,10 @@ features = [
     # Device properties (friendly name)
     "Win32_Devices_Properties",
     "Win32_UI_Shell_PropertiesSystem",
+    # Monitor brightness (DDC/CI)
+    "Win32_Devices_Display",
+    # System info (CPU, RAM)
+    "Win32_System_SystemInformation",
     # Security attributes
     "Win32_Security",
     # Storage streams (thumbnail)
