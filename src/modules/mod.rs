@@ -1,6 +1,11 @@
+pub mod battery;
+pub mod brightness;
+pub mod clipboard;
 pub mod media;
 pub mod microphone;
 pub mod peripheral;
+pub mod stats;
+pub mod timer;
 pub mod volume;
 
 use anyhow::Result;
@@ -14,6 +19,11 @@ pub enum ModuleEvent {
     Volume(volume::VolumeState),
     Microphone(microphone::MicState),
     Peripheral(Vec<peripheral::PeripheralDevice>),
+    Battery(battery::BatteryState),
+    Stats(stats::StatsState),
+    Timer(timer::TimerState),
+    Clipboard(clipboard::ClipboardState),
+    Brightness(brightness::BrightnessState),
     /// Request: show island for N ms (notification event)
     ShowBriefly {
         ms: u64,
@@ -46,6 +56,21 @@ pub fn build_modules(
     }
     if cfg.microphone {
         candidates.push(Box::new(microphone::MicModule::new()));
+    }
+    if cfg.battery {
+        candidates.push(Box::new(battery::SystemBatteryModule::new()));
+    }
+    if cfg.brightness {
+        candidates.push(Box::new(brightness::BrightnessModule::new()));
+    }
+    if cfg.clipboard {
+        candidates.push(Box::new(clipboard::ClipboardModule::new()));
+    }
+    if cfg.timer {
+        candidates.push(Box::new(timer::TimerModule::new()));
+    }
+    if cfg.system {
+        candidates.push(Box::new(stats::StatsModule::new()));
     }
     if cfg.peripherals {
         candidates.push(Box::new(peripheral::PeripheralModule::new()));

@@ -1,8 +1,13 @@
 use super::DesignTokens;
 use crate::modules::{
+    battery::BatteryState,
+    brightness::BrightnessState,
+    clipboard::ClipboardState,
     media::MediaState,
     microphone::MicState,
     peripheral::{BatteryInfo, PeripheralDevice, LOW_BATTERY_THRESHOLD},
+    stats::StatsState,
+    timer::TimerState,
     volume::VolumeState,
 };
 use egui::{
@@ -17,6 +22,11 @@ pub struct IslandUiState {
     pub volume: Option<VolumeState>,
     pub mic: Option<MicState>,
     pub peripherals: Vec<PeripheralDevice>,
+    pub battery: Option<BatteryState>,
+    pub stats: Option<StatsState>,
+    pub timer: Option<TimerState>,
+    pub clipboard: Option<ClipboardState>,
+    pub brightness: Option<BrightnessState>,
     /// 0.0 = compact pill, 1.0 = fully expanded
     pub expand_t: f32,
     pub dark_mode: bool,
@@ -148,6 +158,102 @@ pub fn render_island(ui: &mut Ui, state: &mut IslandUiState) -> Vec<IslandAction
             }
         }
 
+        // ── Timer ─────────────────────────────────────────────────────────────
+        let timer_running = state.timer.as_ref().is_some_and(|t| t.running);
+        if timer_running {
+            if let Some(timer) = &state.timer {
+                let mins = timer.remaining_secs / 60;
+                let secs = timer.remaining_secs % 60;
+                ui.label(
+                    RichText::new(format!("{mins}:{secs:02}"))
+                        .color(tokens.color_accent)
+                        .font(FontId::proportional(12.0)),
+                );
+                if icon_button(ui, "X", &tokens).clicked() {
+                    actions.push(IslandAction::TimerStop);
+                }
+                ui.add_space(4.0);
+            }
+        } else if state.expand_t > 0.3 {
+            if icon_button(ui, "P", &tokens).clicked() {
+                actions.push(IslandAction::TimerStart {
+                    secs: crate::modules::timer::POMODORO_WORK_SECS,
+                    label: "Pomodoro".into(),
+                });
+            }
+            if icon_button(ui, "b", &tokens).clicked() {
+                actions.push(IslandAction::TimerStart {
+                    secs: crate::modules::timer::POMODORO_BREAK_SECS,
+                    label: "Break".into(),
+                });
+            }
+            ui.add_space(4.0);
+        }
+
+        // ── System battery ────────────────────────────────────────────────────
+        if let Some(batt) = &state.battery {
+            if batt.present && batt.percent != 255 {
+                let icon = if batt.charging { "+" } else { "B" };
+                let color = if !batt.charging && batt.percent <= 20 {
+                    tokens.color_low_battery
+                } else {
+                    tokens.text_secondary
+                };
+                ui.label(
+                    RichText::new(format!("{icon}{}%", batt.percent))
+                        .color(color)
+                        .font(FontId::proportional(11.0)),
+                );
+                ui.add_space(4.0);
+            }
+        }
+
+        // ── System stats (expanded only) ──────────────────────────────────────
+        if state.expand_t > 0.3 {
+            if let Some(stats) = &state.stats {
+                ui.label(
+                    RichText::new(format!(
+                        "CPU {:.0}% RAM {:.0}%",
+                        stats.cpu_pct, stats.mem_pct
+                    ))
+                    .color(tokens.text_secondary)
+                    .font(FontId::proportional(10.0)),
+                );
+                ui.add_space(4.0);
+            }
+
+            // ── Brightness slider ─────────────────────────────────────────────
+            if let Some(brt) = &mut state.brightness.clone() {
+                if brt.available {
+                    let mut lvl = brt.level;
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut lvl, 0.0..=1.0)
+                                .show_value(false)
+                                .min_decimals(0)
+                                .max_decimals(2),
+                        )
+                        .changed()
+                    {
+                        actions.push(IslandAction::SetBrightness(lvl));
+                    }
+                    ui.add_space(4.0);
+                }
+            }
+
+            // ── Clipboard preview ─────────────────────────────────────────────
+            if let Some(cb) = &state.clipboard {
+                if !cb.text.is_empty() {
+                    ui.label(
+                        RichText::new(truncate(&cb.text, 18))
+                            .color(tokens.text_secondary)
+                            .font(FontId::proportional(10.0)),
+                    );
+                    ui.add_space(4.0);
+                }
+            }
+        }
+
         // ── Settings button ───────────────────────────────────────────────────
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(4.0);
@@ -168,6 +274,9 @@ pub enum IslandAction {
     ToggleMute,
     ToggleMic,
     SetVolume(f32),
+    SetBrightness(f32),
+    TimerStart { secs: u64, label: String },
+    TimerStop,
     OpenSettings,
 }
 

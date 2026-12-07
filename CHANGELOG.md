@@ -23,6 +23,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 100% CPU usage when island was hidden: replaced unconditional ControlFlow::Poll with
   ControlFlow::WaitUntil(now + 8ms) when fully hidden
 
+## [Phase 3 — More Modules] (unreleased)
+
+### Added
+- `battery.rs`: system battery module (GetSystemPowerStatus), low-battery alert at <=20%
+- `timer.rs`: Pomodoro/countdown timer with start (25 min work / 5 min break) and stop
+- `clipboard.rs`: clipboard text watcher via GetClipboardSequenceNumber polling
+- `stats.rs`: CPU % (GetSystemTimes delta) + RAM % (GlobalMemoryStatusEx), 2-second poll
+- `brightness.rs`: monitor brightness via DDC/CI (GetMonitorBrightness), graceful fallback
+- Island UI: timer countdown, battery indicator, stats (expanded), brightness slider (expanded),
+  clipboard preview (expanded), Pomodoro/break start buttons
+
 ## [Phase 2 — UI Redesign] (unreleased)
 
 ### Added
