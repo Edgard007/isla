@@ -10,8 +10,6 @@ use egui::{
     Vec2,
 };
 
-const LOW_BATTERY_COLOR: Color32 = Color32::from_rgb(220, 60, 60);
-
 /// The complete island UI state, updated each frame from module events.
 #[derive(Default, Clone)]
 pub struct IslandUiState {
@@ -34,7 +32,6 @@ pub fn render_island(ui: &mut Ui, state: &mut IslandUiState) -> Vec<IslandAction
     };
     let mut actions = Vec::new();
 
-    // Transparent background (glass is rendered by wgpu underneath)
     ui.visuals_mut().window_fill = Color32::TRANSPARENT;
     ui.visuals_mut().panel_fill = Color32::TRANSPARENT;
 
@@ -42,7 +39,7 @@ pub fn render_island(ui: &mut Ui, state: &mut IslandUiState) -> Vec<IslandAction
         ui.set_min_height(36.0);
         ui.add_space(12.0);
 
-        // ── Media module ──
+        // ── Media module ──────────────────────────────────────────────────────
         if let Some(media) = &state.media {
             let title_short = truncate(&media.title, 22);
             let artist_short = truncate(&media.artist, 18);
@@ -58,9 +55,8 @@ pub fn render_island(ui: &mut Ui, state: &mut IslandUiState) -> Vec<IslandAction
                         .font(FontId::proportional(10.0)),
                 );
             });
-            ui.add_space(8.0);
+            ui.add_space(tokens.module_spacing);
 
-            // Prev / PlayPause / Next
             let playing = media.is_playing;
             if icon_button(ui, "⏮", &tokens).clicked() {
                 actions.push(IslandAction::MediaPrev);
@@ -72,32 +68,31 @@ pub fn render_island(ui: &mut Ui, state: &mut IslandUiState) -> Vec<IslandAction
                 actions.push(IslandAction::MediaNext);
             }
 
-            // Progress bar
             if media.duration_s > 0.0 {
                 ui.add_space(4.0);
                 let t = (media.position_s / media.duration_s).clamp(0.0, 1.0) as f32;
                 let bar_w = 60.0 + state.expand_t * 80.0;
-                let (rect, _resp) = ui.allocate_exact_size(Vec2::new(bar_w, 3.0), Sense::hover());
+                let r = Rounding::same(tokens.pill_rounding * 0.06);
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 3.0), Sense::hover());
                 ui.painter().rect_filled(
                     rect,
-                    Rounding::same(1.5),
+                    r,
                     Color32::from_rgba_premultiplied(255, 255, 255, 40),
                 );
                 let fill =
                     Rect::from_min_size(rect.min, Vec2::new(rect.width() * t, rect.height()));
-                ui.painter()
-                    .rect_filled(fill, Rounding::same(1.5), tokens.text_primary);
+                ui.painter().rect_filled(fill, r, tokens.color_accent);
             }
-            ui.add_space(8.0);
+            ui.add_space(tokens.module_spacing);
         }
 
-        // ── Separator ──
+        // ── Separator ─────────────────────────────────────────────────────────
         if state.media.is_some() && (state.volume.is_some() || state.mic.is_some()) {
             ui.separator();
             ui.add_space(4.0);
         }
 
-        // ── Volume ──
+        // ── Volume ────────────────────────────────────────────────────────────
         if let Some(vol) = &mut state.volume.clone() {
             let icon = if vol.muted {
                 "🔇"
@@ -108,7 +103,6 @@ pub fn render_island(ui: &mut Ui, state: &mut IslandUiState) -> Vec<IslandAction
                 actions.push(IslandAction::ToggleMute);
             }
             if state.expand_t > 0.3 {
-                // Slider only when expanded
                 let mut lvl = vol.level;
                 if ui
                     .add(
@@ -122,20 +116,18 @@ pub fn render_island(ui: &mut Ui, state: &mut IslandUiState) -> Vec<IslandAction
                     actions.push(IslandAction::SetVolume(lvl));
                 }
             }
-            ui.add_space(8.0);
+            ui.add_space(tokens.module_spacing);
         }
 
-        // ── Microphone ──
+        // ── Microphone ────────────────────────────────────────────────────────
         if let Some(mic) = &state.mic {
             let icon = if mic.muted { "🎤🔇" } else { "🎤" };
             let resp = icon_button(ui, icon, &tokens);
             if mic.muted {
-                // Red tint for muted mic
-                let r = resp.rect;
                 ui.painter().rect_stroke(
-                    r,
-                    Rounding::same(4.0),
-                    Stroke::new(1.0_f32, Color32::from_rgb(220, 60, 60)),
+                    resp.rect,
+                    Rounding::same(tokens.child_rounding * 0.4),
+                    Stroke::new(1.0_f32, tokens.color_low_battery),
                 );
             }
             if resp.clicked() {
@@ -144,7 +136,7 @@ pub fn render_island(ui: &mut Ui, state: &mut IslandUiState) -> Vec<IslandAction
             ui.add_space(4.0);
         }
 
-        // ── Peripheral battery ──
+        // ── Peripheral battery ────────────────────────────────────────────────
         if !state.peripherals.is_empty() {
             if state.media.is_some() || state.volume.is_some() || state.mic.is_some() {
                 ui.separator();
@@ -156,7 +148,7 @@ pub fn render_island(ui: &mut Ui, state: &mut IslandUiState) -> Vec<IslandAction
             }
         }
 
-        // ── Settings button ──
+        // ── Settings button ───────────────────────────────────────────────────
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(4.0);
             if icon_button(ui, "⚙", &tokens).clicked() {
@@ -182,12 +174,11 @@ pub enum IslandAction {
 fn render_peripheral(ui: &mut Ui, device: &PeripheralDevice, tokens: &DesignTokens) {
     let (batt_text, color) = match device.battery {
         BatteryInfo::Level(lvl) if lvl <= LOW_BATTERY_THRESHOLD => {
-            (format!("{}%", lvl), LOW_BATTERY_COLOR)
+            (format!("{}%", lvl), tokens.color_low_battery)
         }
         BatteryInfo::Level(lvl) => (format!("{}%", lvl), tokens.text_secondary),
         BatteryInfo::Unavailable | BatteryInfo::Blocked => ("--".into(), tokens.text_secondary),
     };
-
     ui.label(
         RichText::new(format!("{} {}", device.kind.label(), batt_text))
             .color(color)
@@ -200,7 +191,7 @@ fn icon_button(ui: &mut Ui, icon: &str, tokens: &DesignTokens) -> Response {
         Label::new(
             RichText::new(icon)
                 .color(tokens.text_primary)
-                .font(FontId::proportional(14.0)),
+                .font(FontId::proportional(tokens.icon_size_pt)),
         )
         .sense(Sense::click()),
     )

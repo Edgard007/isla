@@ -23,4 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 100% CPU usage when island was hidden: replaced unconditional ControlFlow::Poll with
   ControlFlow::WaitUntil(now + 8ms) when fully hidden
 
+## [Phase 2 — UI Redesign] (unreleased)
+
+### Added
+- `spring.rs`: critically-damped spring integrator (semi-implicit Euler, omega0/zeta params)
+- `theme.rs`: centralised design tokens (Tokens struct with typography, spacing, accent, rounding)
+- Explicit `IslandPhase` state machine (Idle/Hovered/Notify/Hiding) replacing ad-hoc bool flags
+- Spring physics for expand and alpha animations instead of linear easing
+- `--demo` flag: launches with fake media/volume data, island immediately visible
+
 [Unreleased]: https://github.com/Edgard007/isla/compare/HEAD...HEAD
