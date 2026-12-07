@@ -6,6 +6,8 @@ mod hover;
 mod modules;
 mod render;
 mod settings;
+mod spring;
+mod theme;
 mod ui;
 mod window;
 
@@ -13,6 +15,7 @@ use anyhow::Result;
 use crossbeam_channel::unbounded;
 use parking_lot::Mutex;
 use raw_window_handle::{HasRawWindowHandle, RawWindowHandle};
+use spring::Spring;
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -51,6 +54,25 @@ pub enum AppEvent {
     Quit,
 }
 
+/// Explicit island visibility phase.
+#[derive(Debug, Clone)]
+enum IslandPhase {
+    /// Fully hidden, no animation running.
+    Idle,
+    /// Cursor is in activation zone.
+    Hovered,
+    /// Briefly visible for a notification, with an expiry deadline.
+    Notify { until: Instant },
+    /// Cursor left; waiting out hide_delay_ms before transitioning to Idle.
+    Hiding { until: Instant },
+}
+
+impl IslandPhase {
+    fn is_visible(&self) -> bool {
+        !matches!(self, IslandPhase::Idle)
+    }
+}
+
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env().add_directive("isla=info".parse().unwrap()))
@@ -63,6 +85,8 @@ fn main() {
 }
 
 fn run() -> Result<()> {
+    let demo_mode = std::env::args().any(|a| a == "--demo");
+
     // ── Single instance guard ─────────────────────────────────────────────
     let _mutex = unsafe { CreateMutexW(None, true, windows::core::w!("IslaAppMutex")) };
     let last_error = unsafe { windows::Win32::Foundation::GetLastError() };
@@ -171,34 +195,61 @@ fn run() -> Result<()> {
     };
     let mut settings_state = SettingsState::new(cfg.lock().clone());
 
-    let mut visible = false;
-    let mut hide_timer: Option<Instant> = None;
-    let mut notify_timer: Option<Instant> = None;
-    let start_time = Instant::now();
+    // Springs: omega0=18, zeta=1.0 (critically damped, snappy)
+    let mut spring_expand = Spring::new(18.0, 1.0);
+    let mut spring_alpha = Spring::new(10.0, 1.0);
 
-    let mut expand_t: f32 = 0.0;
-    let mut show_alpha: f32 = 0.0;
+    let mut phase = IslandPhase::Idle;
+    let start_time = Instant::now();
     let mut initial_render_done = false;
+
+    // ── Demo mode: pre-populate state and show immediately ────────────────
+    if demo_mode {
+        info!("Demo mode active");
+        island_state.media = Some(modules::media::MediaState {
+            title: "Blinding Lights".into(),
+            artist: "The Weeknd".into(),
+            is_playing: true,
+            position_s: 42.0,
+            duration_s: 200.0,
+            thumbnail: None,
+        });
+        island_state.volume = Some(modules::volume::VolumeState {
+            level: 0.65,
+            muted: false,
+            device_name: String::new(),
+        });
+        phase = IslandPhase::Hovered;
+        spring_alpha.snap(1.0);
+        spring_expand.snap(1.0);
+        win.set_visible(true);
+        unsafe {
+            set_clickthrough(hwnd, false);
+        }
+    }
 
     // ── Main event loop ───────────────────────────────────────────────────
     event_loop.run(move |event, elwt| {
         match event {
             // ── Custom user events ─────────────────────────────────────────
             Event::UserEvent(AppEvent::HoverEntered) => {
-                hide_timer = None;
-                notify_timer = None;
-                if !visible {
-                    visible = true;
-                    win.set_visible(true);
-                    unsafe {
-                        set_clickthrough(hwnd, false);
-                    }
-                    win.request_redraw();
+                phase = IslandPhase::Hovered;
+                win.set_visible(true);
+                unsafe {
+                    set_clickthrough(hwnd, false);
                 }
+                win.request_redraw();
             }
             Event::UserEvent(AppEvent::HoverLeft) => {
-                let delay = cfg.lock().timing.hide_delay_ms;
-                hide_timer = Some(Instant::now() + Duration::from_millis(delay));
+                if matches!(phase, IslandPhase::Hovered) {
+                    let delay = cfg.lock().timing.hide_delay_ms;
+                    phase = IslandPhase::Hiding {
+                        until: Instant::now() + Duration::from_millis(delay),
+                    };
+                    unsafe {
+                        set_clickthrough(hwnd, true);
+                    }
+                }
             }
             Event::UserEvent(AppEvent::ModuleEvent(ref ev)) => {
                 match ev {
@@ -207,42 +258,36 @@ fn run() -> Result<()> {
                     ModuleEvent::Microphone(s) => island_state.mic = Some(s.clone()),
                     ModuleEvent::Peripheral(devs) => island_state.peripherals = devs.clone(),
                     ModuleEvent::ShowBriefly { ms } => {
-                        let show_ms = *ms;
-                        if !visible {
-                            visible = true;
-                            win.set_visible(true);
-                            unsafe {
-                                set_clickthrough(hwnd, false);
-                            }
-                            win.request_redraw();
-                        }
-                        let dur = if show_ms > 0 {
-                            show_ms
+                        let show_ms = if *ms > 0 {
+                            *ms
                         } else {
                             cfg.lock().timing.notification_show_ms
                         };
-                        notify_timer = Some(Instant::now() + Duration::from_millis(dur));
-                        hide_timer = None;
+                        phase = IslandPhase::Notify {
+                            until: Instant::now() + Duration::from_millis(show_ms),
+                        };
+                        win.set_visible(true);
+                        unsafe {
+                            set_clickthrough(hwnd, true);
+                        }
                     }
                 }
                 win.request_redraw();
             }
             Event::UserEvent(AppEvent::ShowBriefly { ms }) => {
-                if !visible {
-                    visible = true;
-                    win.set_visible(true);
-                    unsafe {
-                        set_clickthrough(hwnd, false);
-                    }
-                    win.request_redraw();
-                }
                 let dur = if ms > 0 {
                     ms
                 } else {
                     cfg.lock().timing.notification_show_ms
                 };
-                notify_timer = Some(Instant::now() + Duration::from_millis(dur));
-                hide_timer = None;
+                phase = IslandPhase::Notify {
+                    until: Instant::now() + Duration::from_millis(dur),
+                };
+                win.set_visible(true);
+                unsafe {
+                    set_clickthrough(hwnd, true);
+                }
+                win.request_redraw();
             }
             Event::UserEvent(AppEvent::ConfigChanged) => {
                 let new_cfg = config::load();
@@ -278,13 +323,12 @@ fn run() -> Result<()> {
             } => {
                 renderer.lock().resize(width, height);
             }
-            // winit 0.29: RedrawRequested is a WindowEvent
             Event::WindowEvent {
                 event: WindowEvent::RedrawRequested,
                 ..
             } => {
                 initial_render_done = true;
-                if !visible && show_alpha < 0.01 {
+                if matches!(phase, IslandPhase::Idle) && spring_alpha.is_settled(0.0) {
                     return;
                 }
 
@@ -328,7 +372,7 @@ fn run() -> Result<()> {
                         [0.95, 0.95, 0.98, 0.65]
                     },
                     dark_mode: if island_state.dark_mode { 1.0 } else { 0.0 },
-                    expand_t,
+                    expand_t: spring_expand.x,
                     time: elapsed,
                     glass_level: glass_level_to_u32(&cfg.lock().glass_level),
                 };
@@ -392,64 +436,62 @@ fn run() -> Result<()> {
             Event::AboutToWait => {
                 let now = Instant::now();
 
-                // ── Cursor polling (primary hover detection) ───────────────
-                // WH_MOUSE_LL can be suppressed by security software/sandbox;
-                // polling GetCursorPos every frame is negligible overhead and
-                // always reliable.
-                let in_zone = hover::cursor_in_zone(&zone);
-                if in_zone {
-                    if !visible {
-                        info!("HoverEntered — showing island (polled)");
-                        visible = true;
-                        win.set_visible(true);
-                        unsafe {
-                            set_clickthrough(hwnd, false);
+                // ── Cursor polling ─────────────────────────────────────────
+                if !demo_mode {
+                    let in_zone = hover::cursor_in_zone(&zone);
+                    if in_zone {
+                        if !matches!(phase, IslandPhase::Hovered) {
+                            info!("HoverEntered — showing island (polled)");
+                            phase = IslandPhase::Hovered;
+                            win.set_visible(true);
+                            unsafe {
+                                set_clickthrough(hwnd, false);
+                            }
+                            win.request_redraw();
                         }
-                        win.request_redraw();
-                    }
-                    hide_timer = None; // keep visible while cursor is in zone
-                } else if visible && hide_timer.is_none() && notify_timer.is_none() {
-                    let delay = cfg.lock().timing.hide_delay_ms;
-                    hide_timer = Some(now + Duration::from_millis(delay));
-                }
-
-                if let Some(t) = hide_timer {
-                    if now >= t && notify_timer.is_none() {
-                        hide_timer = None;
-                        visible = false;
-                        win.set_visible(false);
+                    } else if matches!(phase, IslandPhase::Hovered) {
+                        let delay = cfg.lock().timing.hide_delay_ms;
+                        phase = IslandPhase::Hiding {
+                            until: now + Duration::from_millis(delay),
+                        };
                         unsafe {
                             set_clickthrough(hwnd, true);
                         }
                     }
                 }
-                if let Some(t) = notify_timer {
-                    if now >= t {
-                        notify_timer = None;
-                        let delay = cfg.lock().timing.hide_delay_ms;
-                        hide_timer = Some(now + Duration::from_millis(delay));
+
+                // ── State machine transitions ──────────────────────────────
+                match &phase.clone() {
+                    IslandPhase::Hiding { until } if now >= *until => {
+                        phase = IslandPhase::Idle;
                     }
+                    IslandPhase::Notify { until } if now >= *until => {
+                        let delay = cfg.lock().timing.hide_delay_ms;
+                        phase = IslandPhase::Hiding {
+                            until: now + Duration::from_millis(delay),
+                        };
+                    }
+                    _ => {}
                 }
 
+                // ── Spring integration (dt = 16 ms fixed) ─────────────────
                 let dt = 0.016_f32;
-                let target = if visible { 1.0_f32 } else { 0.0 };
-                expand_t += (target - expand_t) * (1.0 - (-12.0 * dt).exp());
-                show_alpha += (target - show_alpha) * (1.0 - (-10.0 * dt).exp());
+                let target = if phase.is_visible() { 1.0_f32 } else { 0.0 };
+                spring_expand.step(target, dt);
+                spring_alpha.step(target, dt);
+                island_state.expand_t = spring_expand.x;
 
-                island_state.expand_t = expand_t;
+                // Hide window once spring has fully faded
+                if matches!(phase, IslandPhase::Idle) && spring_alpha.is_settled(0.0) {
+                    win.set_visible(false);
+                }
 
-                if !initial_render_done || visible || show_alpha > 0.01 {
+                if !initial_render_done || phase.is_visible() || !spring_alpha.is_settled(0.0) {
                     win.request_redraw();
                     elwt.set_control_flow(ControlFlow::Poll);
                 } else {
-                    // Island fully hidden — wake every 8 ms to poll cursor (~125 Hz).
-                    // UserEvents (HoverEntered, etc.) interrupt WaitUntil early.
                     let next = now + Duration::from_millis(8);
-                    let wake = [hide_timer, notify_timer]
-                        .iter()
-                        .filter_map(|t| *t)
-                        .fold(next, |acc, t| acc.min(t));
-                    elwt.set_control_flow(ControlFlow::WaitUntil(wake));
+                    elwt.set_control_flow(ControlFlow::WaitUntil(next));
                 }
             }
 
@@ -508,7 +550,6 @@ fn handle_actions(
     }
 }
 
-/// Extract the Win32 HWND from the window's raw handle.
 fn hwnd_from_window(win: &winit::window::Window) -> HWND {
     match win.raw_window_handle() {
         RawWindowHandle::Win32(h) => HWND(h.hwnd as isize),
@@ -519,8 +560,7 @@ fn hwnd_from_window(win: &winit::window::Window) -> HWND {
 fn get_cursor_pos_normalised(hwnd: HWND, w: f32, h: f32) -> [f32; 2] {
     use windows::Win32::{
         Foundation::{POINT, RECT},
-        UI::WindowsAndMessaging::GetCursorPos,
-        UI::WindowsAndMessaging::GetWindowRect,
+        UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect},
     };
     let mut pt = POINT { x: 0, y: 0 };
     let mut wr = RECT::default();
@@ -551,7 +591,6 @@ fn set_autostart(enable: bool) -> Result<()> {
     let val_name = windows::core::w!("Isla");
     let mut hkey = HKEY::default();
     unsafe {
-        // WIN32_ERROR(0) = ERROR_SUCCESS
         let err = RegOpenKeyExW(HKEY_CURRENT_USER, key_path, 0, KEY_SET_VALUE, &mut hkey);
         if err.0 != 0 {
             anyhow::bail!("RegOpenKeyExW: {err:?}");
