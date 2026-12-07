@@ -2,12 +2,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
-mod window;
 mod hover;
-mod render;
-mod ui;
 mod modules;
+mod render;
 mod settings;
+mod ui;
+mod window;
 
 use anyhow::Result;
 use crossbeam_channel::unbounded;
@@ -22,25 +22,22 @@ use std::{
 };
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
+use windows::Win32::{Foundation::HWND, System::Threading::CreateMutexW};
 use winit::{
     dpi::PhysicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop, EventLoopBuilder},
     platform::windows::EventLoopBuilderExtWindows,
 };
-use windows::Win32::{
-    Foundation::HWND,
-    System::Threading::CreateMutexW,
-};
 
 use crate::{
     config::GlassLevel,
     hover::HoverEvent,
     modules::ModuleEvent,
-    render::{Renderer, GlassUniforms},
+    render::{GlassUniforms, Renderer},
     settings::SettingsState,
-    ui::{IslandUiState, IslandAction},
-    window::{ActivationRect, set_clickthrough, reposition_overlay},
+    ui::{IslandAction, IslandUiState},
+    window::{reposition_overlay, set_clickthrough, ActivationRect},
 };
 
 /// Custom winit events for cross-thread signalling.
@@ -56,8 +53,7 @@ pub enum AppEvent {
 
 fn main() {
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::from_default_env()
-            .add_directive("isla=info".parse().unwrap()))
+        .with_env_filter(EnvFilter::from_default_env().add_directive("isla=info".parse().unwrap()))
         .init();
 
     if let Err(e) = run() {
@@ -68,9 +64,7 @@ fn main() {
 
 fn run() -> Result<()> {
     // ── Single instance guard ─────────────────────────────────────────────
-    let _mutex = unsafe {
-        CreateMutexW(None, true, windows::core::w!("IslaAppMutex"))
-    };
+    let _mutex = unsafe { CreateMutexW(None, true, windows::core::w!("IslaAppMutex")) };
     let last_error = unsafe { windows::Win32::Foundation::GetLastError() };
     if last_error == windows::Win32::Foundation::ERROR_ALREADY_EXISTS {
         info!("Isla already running; exiting");
@@ -96,21 +90,16 @@ fn run() -> Result<()> {
     let hwnd = hwnd_from_window(&win);
 
     // ── Renderer ─────────────────────────────────────────────────────────────
-    let glass_level = cfg.lock().glass_level.clone();
-    let renderer = Arc::new(Mutex::new(
-        pollster::block_on(Renderer::new(win.clone(), glass_level))?,
-    ));
+    let renderer = Arc::new(Mutex::new(pollster::block_on(Renderer::new(
+        win.clone(),
+        cfg.lock().glass_level.clone(),
+    ))?));
     info!("GPU renderer initialised");
 
     // ── egui ─────────────────────────────────────────────────────────────────
     let egui_ctx = egui::Context::default();
-    let mut egui_state = egui_winit::State::new(
-        egui_ctx.clone(),
-        egui::ViewportId::ROOT,
-        &*win,
-        None,
-        None,
-    );
+    let mut egui_state =
+        egui_winit::State::new(egui_ctx.clone(), egui::ViewportId::ROOT, &*win, None, None);
     let mut egui_renderer = {
         let rend = renderer.lock();
         egui_wgpu::Renderer::new(&rend.device, rend.surface_config.format, None, 1)
@@ -122,14 +111,12 @@ fn run() -> Result<()> {
     let hook_stop = Arc::new(AtomicBool::new(false));
     let hook_stop_clone = hook_stop.clone();
 
-    std::thread::Builder::new()
-        .name("isla-hook".into())
-        .spawn(move || {
-            match hover::install_hook(zone, hover_tx) {
-                Ok(_guard) => hover::run_hook_pump(hook_stop_clone),
-                Err(e) => error!("Failed to install hook: {e:#}"),
-            }
-        })?;
+    std::thread::Builder::new().name("isla-hook".into()).spawn(
+        move || match hover::install_hook(zone, hover_tx) {
+            Ok(_guard) => hover::run_hook_pump(hook_stop_clone),
+            Err(e) => error!("Failed to install hook: {e:#}"),
+        },
+    )?;
 
     let el_proxy_bridge = el_proxy.clone();
     std::thread::Builder::new()
@@ -137,9 +124,8 @@ fn run() -> Result<()> {
         .spawn(move || {
             while let Ok(ev) = hover_rx.recv() {
                 let app_ev = match ev {
-                    HoverEvent::Entered   => AppEvent::HoverEntered,
-                    HoverEvent::Left      => AppEvent::HoverLeft,
-                    HoverEvent::FileDrag  => AppEvent::ShowBriefly { ms: 0 },
+                    HoverEvent::Entered => AppEvent::HoverEntered,
+                    HoverEvent::Left => AppEvent::HoverLeft,
                 };
                 let _ = el_proxy_bridge.send_event(app_ev);
             }
@@ -147,7 +133,7 @@ fn run() -> Result<()> {
 
     // ── Modules ──────────────────────────────────────────────────────────────
     let (mod_tx, mod_rx) = unbounded::<ModuleEvent>();
-    let _modules = modules::build_modules(&cfg.lock().modules, mod_tx);
+    let mut modules = modules::build_modules(&cfg.lock().modules, mod_tx);
 
     let el_proxy_mod = el_proxy.clone();
     std::thread::Builder::new()
@@ -179,8 +165,10 @@ fn run() -> Result<()> {
     }
 
     // ── App state ─────────────────────────────────────────────────────────
-    let mut island_state = IslandUiState::default();
-    island_state.dark_mode = true;
+    let mut island_state = IslandUiState {
+        dark_mode: true,
+        ..IslandUiState::default()
+    };
     let mut settings_state = SettingsState::new(cfg.lock().clone());
 
     let mut visible = false;
@@ -194,7 +182,6 @@ fn run() -> Result<()> {
 
     // ── Main event loop ───────────────────────────────────────────────────
     event_loop.run(move |event, elwt| {
-
         match event {
             // ── Custom user events ─────────────────────────────────────────
             Event::UserEvent(AppEvent::HoverEntered) => {
@@ -203,7 +190,9 @@ fn run() -> Result<()> {
                 if !visible {
                     visible = true;
                     win.set_visible(true);
-                    unsafe { set_clickthrough(hwnd, false); }
+                    unsafe {
+                        set_clickthrough(hwnd, false);
+                    }
                     win.request_redraw();
                 }
             }
@@ -213,18 +202,25 @@ fn run() -> Result<()> {
             }
             Event::UserEvent(AppEvent::ModuleEvent(ref ev)) => {
                 match ev {
-                    ModuleEvent::Media(s)      => island_state.media = Some(s.clone()),
-                    ModuleEvent::Volume(s)     => island_state.volume = Some(s.clone()),
+                    ModuleEvent::Media(s) => island_state.media = Some(s.clone()),
+                    ModuleEvent::Volume(s) => island_state.volume = Some(s.clone()),
                     ModuleEvent::Microphone(s) => island_state.mic = Some(s.clone()),
+                    ModuleEvent::Peripheral(devs) => island_state.peripherals = devs.clone(),
                     ModuleEvent::ShowBriefly { ms } => {
                         let show_ms = *ms;
                         if !visible {
                             visible = true;
                             win.set_visible(true);
-                            unsafe { set_clickthrough(hwnd, false); }
+                            unsafe {
+                                set_clickthrough(hwnd, false);
+                            }
                             win.request_redraw();
                         }
-                        let dur = if show_ms > 0 { show_ms } else { cfg.lock().timing.notification_show_ms };
+                        let dur = if show_ms > 0 {
+                            show_ms
+                        } else {
+                            cfg.lock().timing.notification_show_ms
+                        };
                         notify_timer = Some(Instant::now() + Duration::from_millis(dur));
                         hide_timer = None;
                     }
@@ -235,10 +231,16 @@ fn run() -> Result<()> {
                 if !visible {
                     visible = true;
                     win.set_visible(true);
-                    unsafe { set_clickthrough(hwnd, false); }
+                    unsafe {
+                        set_clickthrough(hwnd, false);
+                    }
                     win.request_redraw();
                 }
-                let dur = if ms > 0 { ms } else { cfg.lock().timing.notification_show_ms };
+                let dur = if ms > 0 {
+                    ms
+                } else {
+                    cfg.lock().timing.notification_show_ms
+                };
                 notify_timer = Some(Instant::now() + Duration::from_millis(dur));
                 hide_timer = None;
             }
@@ -246,26 +248,45 @@ fn run() -> Result<()> {
                 let new_cfg = config::load();
                 *cfg.lock() = new_cfg.clone();
                 settings_state.cfg = new_cfg;
-                unsafe { reposition_overlay(hwnd, &cfg.lock()); }
+                unsafe {
+                    reposition_overlay(hwnd, &cfg.lock());
+                }
                 win.request_redraw();
             }
             Event::UserEvent(AppEvent::Quit) => {
                 hook_stop.store(true, Ordering::Relaxed);
+                for m in &mut modules {
+                    m.stop();
+                }
                 elwt.exit();
             }
 
             // ── Window events ───────────────────────────────────────────────
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
                 hook_stop.store(true, Ordering::Relaxed);
+                for m in &mut modules {
+                    m.stop();
+                }
                 elwt.exit();
             }
-            Event::WindowEvent { event: WindowEvent::Resized(PhysicalSize { width, height }), .. } => {
+            Event::WindowEvent {
+                event: WindowEvent::Resized(PhysicalSize { width, height }),
+                ..
+            } => {
                 renderer.lock().resize(width, height);
             }
             // winit 0.29: RedrawRequested is a WindowEvent
-            Event::WindowEvent { event: WindowEvent::RedrawRequested, .. } => {
+            Event::WindowEvent {
+                event: WindowEvent::RedrawRequested,
+                ..
+            } => {
                 initial_render_done = true;
-                if !visible && show_alpha < 0.01 { return; }
+                if !visible && show_alpha < 0.01 {
+                    return;
+                }
 
                 let raw_input = egui_state.take_egui_input(&win);
                 let full_output = egui_ctx.run(raw_input, |ctx| {
@@ -328,10 +349,18 @@ fn run() -> Result<()> {
                     pixels_per_point: ppp,
                 };
                 {
-                    let mut tmp_enc = rend.device.create_command_encoder(
-                        &wgpu::CommandEncoderDescriptor { label: Some("egui-upload") }
+                    let mut tmp_enc =
+                        rend.device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("egui-upload"),
+                            });
+                    egui_renderer.update_buffers(
+                        &rend.device,
+                        &rend.queue,
+                        &mut tmp_enc,
+                        &prims,
+                        &screen_desc,
                     );
-                    egui_renderer.update_buffers(&rend.device, &rend.queue, &mut tmp_enc, &prims, &screen_desc);
                     rend.queue.submit(std::iter::once(tmp_enc.finish()));
                 }
 
@@ -373,7 +402,9 @@ fn run() -> Result<()> {
                         info!("HoverEntered — showing island (polled)");
                         visible = true;
                         win.set_visible(true);
-                        unsafe { set_clickthrough(hwnd, false); }
+                        unsafe {
+                            set_clickthrough(hwnd, false);
+                        }
                         win.request_redraw();
                     }
                     hide_timer = None; // keep visible while cursor is in zone
@@ -387,7 +418,9 @@ fn run() -> Result<()> {
                         hide_timer = None;
                         visible = false;
                         win.set_visible(false);
-                        unsafe { set_clickthrough(hwnd, true); }
+                        unsafe {
+                            set_clickthrough(hwnd, true);
+                        }
                     }
                 }
                 if let Some(t) = notify_timer {
@@ -400,7 +433,7 @@ fn run() -> Result<()> {
 
                 let dt = 0.016_f32;
                 let target = if visible { 1.0_f32 } else { 0.0 };
-                expand_t  += (target - expand_t)  * (1.0 - (-12.0 * dt).exp());
+                expand_t += (target - expand_t) * (1.0 - (-12.0 * dt).exp());
                 show_alpha += (target - show_alpha) * (1.0 - (-10.0 * dt).exp());
 
                 island_state.expand_t = expand_t;
@@ -435,7 +468,9 @@ fn handle_actions(
     for action in actions {
         match action {
             IslandAction::MediaPlayPause => {
-                if let Err(e) = modules::media::send_command(modules::media::MediaCommand::PlayPause) {
+                if let Err(e) =
+                    modules::media::send_command(modules::media::MediaCommand::PlayPause)
+                {
                     warn!("Media play/pause: {e:#}");
                 }
             }
@@ -505,8 +540,8 @@ fn get_cursor_pos_normalised(hwnd: HWND, w: f32, h: f32) -> [f32; 2] {
 fn glass_level_to_u32(level: &GlassLevel) -> u32 {
     match level {
         GlassLevel::Performance => 0,
-        GlassLevel::Basic       => 1,
-        GlassLevel::High        => 2,
+        GlassLevel::Basic => 1,
+        GlassLevel::High => 2,
     }
 }
 
@@ -518,16 +553,25 @@ fn set_autostart(enable: bool) -> Result<()> {
     unsafe {
         // WIN32_ERROR(0) = ERROR_SUCCESS
         let err = RegOpenKeyExW(HKEY_CURRENT_USER, key_path, 0, KEY_SET_VALUE, &mut hkey);
-        if err.0 != 0 { anyhow::bail!("RegOpenKeyExW: {err:?}"); }
+        if err.0 != 0 {
+            anyhow::bail!("RegOpenKeyExW: {err:?}");
+        }
         if enable {
             let exe = std::env::current_exe()?;
-            let path: Vec<u16> = exe.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+            let path: Vec<u16> = exe
+                .to_string_lossy()
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
             let err2 = RegSetValueExW(hkey, val_name, 0, REG_SZ, Some(bytemuck::cast_slice(&path)));
-            if err2.0 != 0 { RegCloseKey(hkey); anyhow::bail!("RegSetValueExW: {err2:?}"); }
+            if err2.0 != 0 {
+                let _ = RegCloseKey(hkey);
+                anyhow::bail!("RegSetValueExW: {err2:?}");
+            }
         } else {
             let _ = RegDeleteValueW(hkey, val_name);
         }
-        RegCloseKey(hkey);
+        let _ = RegCloseKey(hkey);
     }
     info!("Autostart {}", if enable { "enabled" } else { "disabled" });
     Ok(())

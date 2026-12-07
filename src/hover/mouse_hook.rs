@@ -1,19 +1,17 @@
+use crate::window::ActivationRect;
+use crossbeam_channel::Sender;
 use std::sync::{Arc, OnceLock};
+use tracing::{error, info};
 use windows::Win32::{
-    Foundation::{HWND, LRESULT, POINT, WPARAM, LPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     UI::WindowsAndMessaging::*,
 };
-use crossbeam_channel::Sender;
-use tracing::{error, info};
-use crate::window::ActivationRect;
 
 /// Events sent from the hook thread to the main loop.
 #[derive(Debug, Clone)]
 pub enum HoverEvent {
     Entered,
     Left,
-    /// A file was dragged into the activation zone (for file tray)
-    FileDrag,
 }
 
 /// Global hook state — only one hook can be active at a time.
@@ -47,25 +45,23 @@ pub fn install_hook(
     tx: Sender<HoverEvent>,
 ) -> anyhow::Result<MouseHookGuard> {
     // Store globally so the callback can access them.
-    HOOK_SENDER.set(tx).map_err(|_| anyhow::anyhow!("Hook already installed"))?;
-    HOOK_ZONE.set(zone).map_err(|_| anyhow::anyhow!("Zone already set"))?;
+    HOOK_SENDER
+        .set(tx)
+        .map_err(|_| anyhow::anyhow!("Hook already installed"))?;
+    HOOK_ZONE
+        .set(zone)
+        .map_err(|_| anyhow::anyhow!("Zone already set"))?;
 
     // WH_MOUSE_LL doesn't inject into other processes — hmod must be NULL.
     // Passing the module handle causes Windows to silently suppress callbacks.
-    let hook = unsafe {
-        SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse_proc), None, 0)?
-    };
+    let hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse_proc), None, 0)? };
     info!("Mouse hook installed");
     Ok(MouseHookGuard { hook })
 }
 
 /// Low-level mouse hook procedure.
 /// SAFETY: Called by Windows; parameters are valid per the hook contract.
-unsafe extern "system" fn ll_mouse_proc(
-    code: i32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe extern "system" fn ll_mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         if let (Some(tx), Some(zone)) = (HOOK_SENDER.get(), HOOK_ZONE.get()) {
             let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);

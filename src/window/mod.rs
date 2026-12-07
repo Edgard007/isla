@@ -1,15 +1,12 @@
 mod overlay;
 pub use overlay::*;
 
+use crate::config::IslandConfig;
 use windows::Win32::{
     Foundation::{POINT, RECT},
-    Graphics::Gdi::{
-        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
-    },
+    Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW},
     UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
-    UI::WindowsAndMessaging::*,
 };
-use crate::config::IslandConfig;
 
 /// Physical coordinates of the activation zone on the chosen monitor.
 #[derive(Debug, Clone, Copy)]
@@ -26,8 +23,13 @@ impl ActivationRect {
     pub fn compute(cfg: &IslandConfig) -> Self {
         let monitors = enum_monitors();
         let idx = cfg.monitor_index.min(monitors.len().saturating_sub(1));
-        let mon = monitors.get(idx).copied().unwrap_or_else(|| MonitorInfo {
-            rect: RECT { left: 0, top: 0, right: 1920, bottom: 1080 },
+        let mon = monitors.get(idx).copied().unwrap_or(MonitorInfo {
+            rect: RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
             dpi: 96,
         });
 
@@ -60,7 +62,7 @@ fn enum_monitors() -> Vec<MonitorInfo> {
     let mut monitors: Vec<MonitorInfo> = Vec::new();
     // SAFETY: callback only runs synchronously inside EnumDisplayMonitors
     unsafe {
-        EnumDisplayMonitors(
+        let _ = EnumDisplayMonitors(
             HDC::default(),
             None,
             Some(monitor_enum_proc),

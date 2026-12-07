@@ -1,17 +1,16 @@
+use super::{IslandModule, ModuleEvent};
 use anyhow::Result;
 use crossbeam_channel::Sender;
 use std::sync::mpsc;
 use tracing::{error, info};
 use windows::Win32::{
     Media::Audio::{
-        Endpoints::IAudioEndpointVolume,
-        IMMDeviceEnumerator, MMDeviceEnumerator, eRender, eConsole,
+        eConsole, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator,
     },
-    System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, CoInitializeEx, COINIT_MULTITHREADED},
-    UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY},
     System::Com::STGM_READ,
+    System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED},
+    UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY},
 };
-use super::{IslandModule, ModuleEvent};
 
 #[derive(Debug, Clone)]
 pub struct VolumeState {
@@ -25,11 +24,15 @@ pub struct VolumeModule {
 }
 
 impl VolumeModule {
-    pub fn new() -> Self { Self { stop_tx: None } }
+    pub fn new() -> Self {
+        Self { stop_tx: None }
+    }
 }
 
 impl IslandModule for VolumeModule {
-    fn name(&self) -> &'static str { "volume" }
+    fn name(&self) -> &'static str {
+        "volume"
+    }
 
     fn start(&mut self, tx: Sender<ModuleEvent>) -> Result<()> {
         let (stop_tx, stop_rx) = mpsc::sync_channel::<()>(1);
@@ -48,13 +51,16 @@ impl IslandModule for VolumeModule {
     }
 
     fn stop(&mut self) {
-        if let Some(tx) = self.stop_tx.take() { let _ = tx.try_send(()); }
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.try_send(());
+        }
     }
 }
 
 fn get_endpoint() -> Result<IAudioEndpointVolume> {
     unsafe {
-        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
+        let en: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
         let dev = en.GetDefaultAudioEndpoint(eRender, eConsole)?;
         let ep: IAudioEndpointVolume = dev.Activate(CLSCTX_INPROC_SERVER, None)?;
         Ok(ep)
@@ -65,7 +71,11 @@ fn read_state() -> Result<VolumeState> {
     let ep = get_endpoint()?;
     let level = unsafe { ep.GetMasterVolumeLevelScalar()? };
     let muted = unsafe { ep.GetMute()?.as_bool() };
-    Ok(VolumeState { level, muted, device_name: get_device_name()? })
+    Ok(VolumeState {
+        level,
+        muted,
+        device_name: get_device_name()?,
+    })
 }
 
 fn get_device_name() -> Result<String> {
@@ -75,7 +85,8 @@ fn get_device_name() -> Result<String> {
         pid: 14,
     };
     unsafe {
-        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
+        let en: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
         let dev = en.GetDefaultAudioEndpoint(eRender, eConsole)?;
         let ps: IPropertyStore = dev.OpenPropertyStore(STGM_READ)?;
         let variant = ps.GetValue(&pkey)?;
@@ -86,7 +97,9 @@ fn get_device_name() -> Result<String> {
             let ptr = *(&variant as *const _ as *const usize).add(1) as *const u16;
             if !ptr.is_null() {
                 use windows::core::PCWSTR;
-                return Ok(PCWSTR(ptr).to_string().unwrap_or_else(|_| "Audio Device".into()));
+                return Ok(PCWSTR(ptr)
+                    .to_string()
+                    .unwrap_or_else(|_| "Audio Device".into()));
             }
         }
     }
@@ -95,28 +108,29 @@ fn get_device_name() -> Result<String> {
 
 fn volume_thread(tx: Sender<ModuleEvent>, stop_rx: mpsc::Receiver<()>) -> Result<()> {
     // SAFETY: single COM init for this thread.
-    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()?; }
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+    }
 
-    let mut last = VolumeState { level: -1.0, muted: false, device_name: String::new() };
+    let mut last = VolumeState {
+        level: -1.0,
+        muted: false,
+        device_name: String::new(),
+    };
 
     loop {
-        if stop_rx.try_recv().is_ok() { break; }
+        if stop_rx.try_recv().is_ok() {
+            break;
+        }
 
-        match read_state() {
-            Ok(state) => {
-                // Only send if changed
-                if (state.level - last.level).abs() > 0.005 || state.muted != last.muted {
-                    let prev_muted = last.muted;
-                    let prev_level = last.level;
-                    last = state.clone();
-                    let _ = tx.send(ModuleEvent::Volume(state));
-                    // Trigger OSD-style brief show on change
-                    if last.level >= 0.0 {  // skip initial send
-                        let _ = tx.send(ModuleEvent::ShowBriefly { ms: 2000 });
-                    }
+        if let Ok(state) = read_state() {
+            if (state.level - last.level).abs() > 0.005 || state.muted != last.muted {
+                last = state.clone();
+                let _ = tx.send(ModuleEvent::Volume(state));
+                if last.level >= 0.0 {
+                    let _ = tx.send(ModuleEvent::ShowBriefly { ms: 2000 });
                 }
             }
-            Err(_) => {}
         }
 
         std::thread::sleep(std::time::Duration::from_millis(150));
