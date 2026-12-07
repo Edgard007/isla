@@ -262,6 +262,10 @@ fn run() -> Result<()> {
                     ModuleEvent::Timer(s) => island_state.timer = Some(s.clone()),
                     ModuleEvent::Clipboard(s) => island_state.clipboard = Some(s.clone()),
                     ModuleEvent::Brightness(s) => island_state.brightness = Some(s.clone()),
+                    ModuleEvent::Calendar(s) => island_state.calendar = Some(s.clone()),
+                    ModuleEvent::Color(s) => island_state.color = Some(s.clone()),
+                    ModuleEvent::Dnd(s) => island_state.dnd = Some(s.clone()),
+                    ModuleEvent::Launcher(s) => island_state.launcher = Some(s.clone()),
                     ModuleEvent::ShowBriefly { ms } => {
                         let show_ms = if *ms > 0 {
                             *ms
@@ -558,6 +562,14 @@ fn handle_actions(
             }
             IslandAction::TimerStop => {
                 modules::timer::stop_timer();
+            }
+            IslandAction::ToggleDnd => {
+                modules::dnd::open_focus_assist_settings();
+            }
+            IslandAction::LaunchApp(path) => {
+                if let Err(e) = modules::launcher::launch(&path) {
+                    warn!("Launch app: {e:#}");
+                }
             }
             IslandAction::OpenSettings => {
                 settings.open = true;

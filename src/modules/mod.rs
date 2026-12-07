@@ -1,6 +1,10 @@
 pub mod battery;
 pub mod brightness;
+pub mod calendar;
 pub mod clipboard;
+pub mod colorpicker;
+pub mod dnd;
+pub mod launcher;
 pub mod media;
 pub mod microphone;
 pub mod peripheral;
@@ -24,6 +28,10 @@ pub enum ModuleEvent {
     Timer(timer::TimerState),
     Clipboard(clipboard::ClipboardState),
     Brightness(brightness::BrightnessState),
+    Calendar(calendar::CalendarState),
+    Color(colorpicker::ColorState),
+    Dnd(dnd::DndState),
+    Launcher(launcher::LauncherState),
     /// Request: show island for N ms (notification event)
     ShowBriefly {
         ms: u64,
@@ -71,6 +79,18 @@ pub fn build_modules(
     }
     if cfg.system {
         candidates.push(Box::new(stats::StatsModule::new()));
+    }
+    if cfg.do_not_disturb {
+        candidates.push(Box::new(dnd::DndModule::new()));
+    }
+    if cfg.calendar {
+        candidates.push(Box::new(calendar::CalendarModule::new()));
+    }
+    if cfg.color_picker {
+        candidates.push(Box::new(colorpicker::ColorPickerModule::new()));
+    }
+    if cfg.launcher {
+        candidates.push(Box::new(launcher::LauncherModule::new()));
     }
     if cfg.peripherals {
         candidates.push(Box::new(peripheral::PeripheralModule::new()));

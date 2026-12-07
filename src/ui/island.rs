@@ -2,7 +2,11 @@ use super::DesignTokens;
 use crate::modules::{
     battery::BatteryState,
     brightness::BrightnessState,
+    calendar::CalendarState,
     clipboard::ClipboardState,
+    colorpicker::ColorState,
+    dnd::DndState,
+    launcher::LauncherState,
     media::MediaState,
     microphone::MicState,
     peripheral::{BatteryInfo, PeripheralDevice, LOW_BATTERY_THRESHOLD},
@@ -27,6 +31,10 @@ pub struct IslandUiState {
     pub timer: Option<TimerState>,
     pub clipboard: Option<ClipboardState>,
     pub brightness: Option<BrightnessState>,
+    pub calendar: Option<CalendarState>,
+    pub color: Option<ColorState>,
+    pub dnd: Option<DndState>,
+    pub launcher: Option<LauncherState>,
     /// 0.0 = compact pill, 1.0 = fully expanded
     pub expand_t: f32,
     pub dark_mode: bool,
@@ -252,6 +260,68 @@ pub fn render_island(ui: &mut Ui, state: &mut IslandUiState) -> Vec<IslandAction
                     ui.add_space(4.0);
                 }
             }
+
+            // ── Launcher (recent apps) ────────────────────────────────────────
+            if let Some(launcher) = &state.launcher {
+                for entry in &launcher.entries {
+                    let label = truncate(&entry.name, 14);
+                    let resp = icon_button(ui, &label, &tokens);
+                    if resp.clicked() {
+                        actions.push(IslandAction::LaunchApp(entry.path.clone()));
+                    }
+                }
+                if !launcher.entries.is_empty() {
+                    ui.add_space(4.0);
+                }
+            }
+
+            // ── Color picker swatch ───────────────────────────────────────────
+            if let Some(color) = &state.color {
+                ui.label(
+                    RichText::new(color.hex())
+                        .color(Color32::from_rgb(color.r, color.g, color.b))
+                        .font(FontId::proportional(10.0)),
+                );
+                ui.add_space(4.0);
+            }
+        }
+
+        // ── Calendar (always visible when present) ────────────────────────────
+        if let Some(cal) = &state.calendar {
+            ui.label(
+                RichText::new(format!(
+                    "{} {} {} {:02}:{:02}",
+                    cal.day_name(),
+                    cal.day,
+                    cal.month_name(),
+                    cal.hour,
+                    cal.minute
+                ))
+                .color(tokens.text_secondary)
+                .font(FontId::proportional(11.0)),
+            );
+            ui.add_space(4.0);
+        }
+
+        // ── DND indicator ─────────────────────────────────────────────────────
+        if let Some(dnd) = &state.dnd {
+            let dnd_color = if dnd.active {
+                tokens.color_low_battery
+            } else {
+                tokens.text_secondary
+            };
+            let resp = ui.add(
+                Label::new(
+                    RichText::new("DND")
+                        .color(dnd_color)
+                        .font(FontId::proportional(10.0)),
+                )
+                .sense(Sense::click()),
+            );
+            if resp.clicked() {
+                actions.push(IslandAction::ToggleDnd);
+            }
+            ui.add_space(4.0);
         }
 
         // ── Settings button ───────────────────────────────────────────────────
@@ -277,6 +347,8 @@ pub enum IslandAction {
     SetBrightness(f32),
     TimerStart { secs: u64, label: String },
     TimerStop,
+    ToggleDnd,
+    LaunchApp(String),
     OpenSettings,
 }
 
