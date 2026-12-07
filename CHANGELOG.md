@@ -23,6 +23,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 100% CPU usage when island was hidden: replaced unconditional ControlFlow::Poll with
   ControlFlow::WaitUntil(now + 8ms) when fully hidden
 
+## [Phase 4 — Advanced Modules] (unreleased)
+
+### Added
+- `calendar.rs`: local date/time widget (GetLocalTime, 30-second poll)
+- `colorpicker.rs`: cursor pixel sampler (GetPixel via screen DC, 100 ms poll)
+- `dnd.rs`: Focus Assist / DND detector (SHQueryUserNotificationState, 5-second poll);
+  clicking the DND indicator opens ms-settings:quiethours
+- `launcher.rs`: recent apps list from %APPDATA%\Microsoft\Windows\Recent (.lnk files,
+  sorted by mtime, top 5); clicking an entry launches via ShellExecuteW
+- Island UI: calendar date/time line, color picker hex swatch, DND indicator with
+  settings deep-link, launcher recent-apps clickable list (expanded)
+- `IslandAction::ToggleDnd` and `IslandAction::LaunchApp(String)` wired through handle_actions
+
 ## [Phase 3 — More Modules] (unreleased)
 
 ### Added
