@@ -1,0 +1,119 @@
+[package]
+name = "isla"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Dynamic Island for Windows 10/11"
+default-run = "isla"
+
+[[bin]]
+name = "isla"
+path = "src/main.rs"
+
+# ── Dependencies ─────────────────────────────────────────────────────────────
+
+[dependencies]
+# Window + event loop
+winit = { version = "0.29", features = ["rwh_05"] }
+
+# GPU rendering
+wgpu = { version = "0.19", features = ["dx12"] }
+
+# Immediate-mode UI over wgpu
+egui        = "0.26"
+egui-wgpu   = "0.26"
+egui-winit  = "0.26"
+
+# Async runtime (WinRT needs it)
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
+
+# Config
+toml  = "0.8"
+serde = { version = "1", features = ["derive"] }
+
+# Error handling
+anyhow    = "1"
+thiserror = "1"
+
+# Logging
+tracing            = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+# Misc
+bytemuck         = { version = "1", features = ["derive"] }
+parking_lot      = "0.12"
+crossbeam-channel = "0.5"
+notify           = "6"
+image            = { version = "0.24", default-features = false, features = ["png", "jpeg"] }
+raw-window-handle = "0.5"
+pollster = "0.3"
+
+# Needed explicitly for the #[implement] macro
+windows-core = "0.56"
+
+# ── Windows APIs ─────────────────────────────────────────────────────────────
+[dependencies.windows]
+version = "0.56"
+features = [
+    # Core
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    # Window management
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    # Input hooks
+    "Win32_UI_Input_KeyboardAndMouse",
+    # DPI awareness
+    "Win32_UI_HiDpi",
+    # COM
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    # Media transport
+    "Media_Control",
+    "Foundation_Collections",
+    # Audio
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    # Clipboard
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    # Power / battery
+    "Win32_System_Power",
+    # Screen capture
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    # WMI brightness
+    "Win32_System_Wmi",
+    # Registry
+    "Win32_System_Registry",
+    # OLE drag & drop
+    "Win32_System_Ole",
+    "Win32_System_SystemServices",
+    # Device properties (friendly name)
+    "Win32_Devices_Properties",
+    "Win32_UI_Shell_PropertiesSystem",
+    # Security attributes
+    "Win32_Security",
+    # Storage streams (thumbnail)
+    "Storage",
+    "Storage_Streams",
+]
+
+# ── Build deps ────────────────────────────────────────────────────────────────
+[build-dependencies]
+winres = "0.1"
+
+# ── Profiles ──────────────────────────────────────────────────────────────────
+[profile.release]
+opt-level     = 3
+lto           = "thin"
+codegen-units = 1
+strip         = "symbols"
