@@ -46,6 +46,7 @@ crossbeam-channel = "0.5"
 notify           = "6"
 image            = { version = "0.24", default-features = false, features = ["png", "jpeg"] }
 hidapi           = "2.6"
+ureq             = { version = "2", features = ["json"] }
 raw-window-handle = "0.5"
 pollster = "0.3"
 
