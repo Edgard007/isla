@@ -52,6 +52,93 @@ impl ActivationRect {
     }
 }
 
+/// Physical bounding box of the pill when it is visible, plus a margin.
+///
+/// Used as the "stay-open" zone: once the island is visible the cursor must
+/// leave this larger rect (not just the activation strip) before hiding starts.
+/// This prevents the island from collapsing while the user interacts with it.
+#[derive(Debug, Clone, Copy)]
+pub struct PersistenceRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+/// Logical pill geometry passed to `PersistenceRect::from_pill`.
+pub struct PillGeometry {
+    /// Physical top-left of the overlay window.
+    pub win_x: i32,
+    pub win_y: i32,
+    /// Pill position and size in logical pixels inside the canvas.
+    pub pill_x: f32,
+    pub pill_y: f32,
+    pub pill_w: f32,
+    pub pill_h: f32,
+    /// Effective DPI of the monitor (96 = 100 %).
+    pub dpi: u32,
+    /// Extra margin in logical pixels around the pill.
+    pub margin_lp: f32,
+}
+
+impl PersistenceRect {
+    /// Build from the current pill dimensions.
+    pub fn from_pill(g: &PillGeometry) -> Self {
+        let scale = g.dpi as f32 / 96.0;
+        let pl = g.win_x + ((g.pill_x - g.margin_lp) * scale) as i32;
+        let pt = g.win_y + ((g.pill_y - g.margin_lp) * scale) as i32;
+        let pr = g.win_x + ((g.pill_x + g.pill_w + g.margin_lp) * scale) as i32;
+        let pb = g.win_y + ((g.pill_y + g.pill_h + g.margin_lp) * scale) as i32;
+        Self {
+            left: pl,
+            top: pt,
+            right: pr,
+            bottom: pb,
+        }
+    }
+
+    pub fn contains_point(&self, p: POINT) -> bool {
+        p.x >= self.left && p.x < self.right && p.y >= self.top && p.y < self.bottom
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_geom() -> PillGeometry {
+        PillGeometry {
+            win_x: 0,
+            win_y: 0,
+            pill_x: 10.0,
+            pill_y: 8.0,
+            pill_w: 380.0,
+            pill_h: 180.0,
+            dpi: 96,
+            margin_lp: 16.0,
+        }
+    }
+
+    #[test]
+    fn persistence_rect_contains_center() {
+        let r = PersistenceRect::from_pill(&test_geom());
+        assert!(r.contains_point(POINT { x: 200, y: 98 }));
+    }
+
+    #[test]
+    fn persistence_rect_excludes_far_point() {
+        let r = PersistenceRect::from_pill(&test_geom());
+        assert!(!r.contains_point(POINT { x: 1000, y: 500 }));
+    }
+
+    #[test]
+    fn persistence_rect_includes_margin() {
+        let r = PersistenceRect::from_pill(&test_geom());
+        // pill right edge at logical 390 = 390px at 96dpi; margin 16 → right at 406
+        assert!(r.contains_point(POINT { x: 400, y: 90 }));
+    }
+}
+
 #[derive(Clone, Copy)]
 struct MonitorInfo {
     rect: RECT,
