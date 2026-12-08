@@ -1,6 +1,7 @@
 // In debug builds keep a console so tracing logs are visible.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod capture;
 mod config;
 mod hover;
 mod modules;
@@ -202,6 +203,10 @@ fn run() -> Result<()> {
     let mut phase = IslandPhase::Idle;
     let start_time = Instant::now();
     let mut initial_render_done = false;
+    // High glass level: track last capture time for FPS limiting.
+    let mut last_capture = Instant::now();
+    // Position of the island window (top-left in screen coords) for screen capture.
+    let mut island_screen_pos: (i32, i32) = (0, 0);
 
     // ── Demo mode: pre-populate state and show immediately ────────────────
     if demo_mode {
@@ -300,8 +305,13 @@ fn run() -> Result<()> {
             }
             Event::UserEvent(AppEvent::ConfigChanged) => {
                 let new_cfg = config::load();
+                let was_high = matches!(cfg.lock().glass_level, GlassLevel::High);
                 *cfg.lock() = new_cfg.clone();
                 settings_state.cfg = new_cfg;
+                let now_high = matches!(cfg.lock().glass_level, GlassLevel::High);
+                if was_high && !now_high {
+                    renderer.lock().clear_capture();
+                }
                 unsafe {
                     reposition_overlay(hwnd, &cfg.lock());
                 }
@@ -362,6 +372,28 @@ fn run() -> Result<()> {
 
                 egui_state.handle_platform_output(&win, full_output.platform_output.clone());
 
+                // ── High glass capture ─────────────────────────────────────────
+                if matches!(cfg.lock().glass_level, GlassLevel::High) {
+                    let fps_limit = cfg.lock().capture_fps_limit.max(1);
+                    let frame_budget = Duration::from_millis(1000 / fps_limit as u64);
+                    if last_capture.elapsed() >= frame_budget {
+                        last_capture = Instant::now();
+                        let win_size = win.inner_size();
+                        let (cx, cy) = island_screen_pos;
+                        if let Some(rgba) =
+                            capture::capture_region(cx, cy, win_size.width, win_size.height)
+                        {
+                            let blur = capture::box_blur(&rgba, win_size.width, win_size.height);
+                            renderer.lock().upload_capture(
+                                &rgba,
+                                &blur,
+                                win_size.width,
+                                win_size.height,
+                            );
+                        }
+                    }
+                }
+
                 let elapsed = start_time.elapsed().as_secs_f32();
                 let size = win.inner_size();
                 let island_w = size.width as f32;
@@ -417,7 +449,7 @@ fn run() -> Result<()> {
                     rend.queue.submit(std::iter::once(tmp_enc.finish()));
                 }
 
-                if let Err(e) = rend.render_frame(&uniforms, None, None, |enc, view| {
+                if let Err(e) = rend.render_frame(&uniforms, |enc, view| {
                     let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("egui-pass"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -444,6 +476,17 @@ fn run() -> Result<()> {
             // ── Poll timers & schedule redraws ─────────────────────────────
             Event::AboutToWait => {
                 let now = Instant::now();
+
+                // Track island screen position for High glass capture.
+                {
+                    use windows::Win32::{
+                        Foundation::RECT, UI::WindowsAndMessaging::GetWindowRect,
+                    };
+                    let mut wr = RECT::default();
+                    if unsafe { GetWindowRect(hwnd, &mut wr) }.is_ok() {
+                        island_screen_pos = (wr.left, wr.top);
+                    }
+                }
 
                 // ── Cursor polling ─────────────────────────────────────────
                 if !demo_mode {

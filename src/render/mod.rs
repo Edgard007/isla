@@ -15,6 +15,9 @@ pub struct Renderer {
     pub surface: Surface<'static>,
     pub surface_config: SurfaceConfiguration,
     pub glass: pipeline::GlassPipeline,
+    // Capture textures for High glass level (None when not in use).
+    bg_texture: Option<(Texture, TextureView)>,
+    blur_texture: Option<(Texture, TextureView)>,
 }
 
 impl Renderer {
@@ -86,6 +89,8 @@ impl Renderer {
             surface,
             surface_config,
             glass,
+            bg_texture: None,
+            blur_texture: None,
         })
     }
 
@@ -98,12 +103,80 @@ impl Renderer {
         self.surface.configure(&self.device, &self.surface_config);
     }
 
+    /// Upload a captured RGBA8 frame as the bg+blur textures for High glass level.
+    /// `blur_rgba` should be a pre-blurred version of `rgba` (same dimensions).
+    pub fn upload_capture(&mut self, rgba: &[u8], blur_rgba: &[u8], w: u32, h: u32) {
+        let needs_resize = self
+            .bg_texture
+            .as_ref()
+            .map_or(true, |(t, _)| t.width() != w || t.height() != h);
+
+        let make_tex = |device: &Device, label: &'static str| {
+            let tex = device.create_texture(&TextureDescriptor {
+                label: Some(label),
+                size: Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&TextureViewDescriptor::default());
+            (tex, view)
+        };
+
+        if needs_resize {
+            self.bg_texture = Some(make_tex(&self.device, "isla-bg-cap"));
+            self.blur_texture = Some(make_tex(&self.device, "isla-blur-cap"));
+        }
+
+        let write = |queue: &Queue, pair: &(Texture, TextureView), data: &[u8]| {
+            queue.write_texture(
+                ImageCopyTexture {
+                    texture: &pair.0,
+                    mip_level: 0,
+                    origin: Origin3d::ZERO,
+                    aspect: TextureAspect::All,
+                },
+                data,
+                ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: Some(h),
+                },
+                Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        };
+
+        if let (Some(bg), Some(blur)) = (&self.bg_texture, &self.blur_texture) {
+            write(&self.queue, bg, rgba);
+            write(&self.queue, blur, blur_rgba);
+            let bg_view = &bg.1;
+            let blur_view = &blur.1;
+            self.glass.set_textures(&self.device, bg_view, blur_view);
+        }
+    }
+
+    /// Remove capture textures and reset to fallback (called when leaving High level).
+    pub fn clear_capture(&mut self) {
+        self.bg_texture = None;
+        self.blur_texture = None;
+        self.glass.clear_textures(&self.device);
+    }
+
     /// Render one frame: glass pass, then `egui_pass` callback for the UI.
     pub fn render_frame(
         &mut self,
         uniforms: &pipeline::GlassUniforms,
-        bg_view: Option<&TextureView>,
-        blur_view: Option<&TextureView>,
         egui_pass: impl FnOnce(&mut CommandEncoder, &TextureView),
     ) -> Result<()> {
         let output = match self.surface.get_current_texture() {
@@ -142,7 +215,7 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            self.glass.draw(&mut rp, bg_view, blur_view);
+            self.glass.draw(&mut rp);
         }
 
         // egui pass (loads existing colour, blends UI on top)
