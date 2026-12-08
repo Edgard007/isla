@@ -545,7 +545,10 @@ fn run() -> Result<()> {
                 ..
             } => {
                 initial_render_done = true;
-                if matches!(phase, IslandPhase::Idle) && spring_alpha.is_settled(0.0) {
+                if !settings_state.open
+                    && matches!(phase, IslandPhase::Idle)
+                    && spring_alpha.is_settled(0.0)
+                {
                     return;
                 }
 
@@ -753,7 +756,7 @@ fn run() -> Result<()> {
                 }
 
                 // ── Cursor polling ─────────────────────────────────────────
-                if !demo_mode {
+                if !demo_mode && !settings_state.open {
                     let in_open_zone = hover::cursor_in_zone(&zone);
 
                     // When visible, the cursor must leave the larger pill + margin rect
@@ -866,7 +869,10 @@ fn run() -> Result<()> {
                 }
 
                 // ── Spring targets from phase (or demo override) ───────────
-                let (width_target, height_target, alpha_target) = if demo_mode {
+                let (width_target, height_target, alpha_target) = if settings_state.open {
+                    // Keep the glass pill hidden while settings panel is visible.
+                    (0.0_f32, 0.0_f32, 0.0_f32)
+                } else if demo_mode {
                     match demo_step {
                         1 => (1.0_f32, 0.0_f32, 1.0_f32), // compact visible
                         2 => (1.0, 1.0, 1.0),             // expanded
@@ -922,7 +928,9 @@ fn run() -> Result<()> {
                 island_state.reduce_motion = reduce_motion;
 
                 // Once fully hidden, make window click-through and invisible.
-                if matches!(phase, IslandPhase::Idle)
+                // Skip when settings is open — settings controls its own visibility.
+                if !settings_state.open
+                    && matches!(phase, IslandPhase::Idle)
                     && spring_alpha.is_settled(0.0)
                     && (!demo_mode || demo_step == 0)
                 {
