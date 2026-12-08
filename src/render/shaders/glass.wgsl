@@ -1,50 +1,37 @@
 // Liquid Glass shader for Isla
-// Three-pass approach:
-//   Pass 0 (compute): gaussian blur on background texture  -> blur_tex
-//   Pass 1 (fragment): refraction + specular + tint blend  -> final
+// Glass pass clears to transparent, then draws the pill shape with
+// a near-black base + subtle rim light + shimmer.
 
-// ─── Uniforms ───────────────────────────────────────────────────────────────
 struct GlassUniforms {
-    // Island shape (normalised 0-1 in the render target)
-    island_rect: vec4<f32>,  // x, y, w, h
-    // Pill corner radius (normalised to island width)
-    corner_radius: f32,
-    // Blur/refraction strength
-    blur_strength: f32,
-    // Refraction edge distortion magnitude
-    refraction_mag: f32,
-    // Specular highlight position (cursor x/y, 0-1 in island space)
-    cursor_pos: vec2<f32>,
-    // Tint colour (premult RGBA)
-    tint_color: vec4<f32>,
-    // 1.0 = dark mode, 0.0 = light mode
-    dark_mode: f32,
-    // Animation progress: 0 = compact, 1 = expanded
-    expand_t: f32,
-    // Current time (seconds), for shimmer animation
-    time: f32,
-    // 0 = performance, 1 = basic, 2 = high
-    glass_level: u32,
+    island_rect:    vec4<f32>,  // offset  0 — x,y,w,h normalised [0-1]
+    corner_radius:  f32,        // offset 16 — radius in island-height units (0.5 = full pill)
+    blur_strength:  f32,        // offset 20
+    refraction_mag: f32,        // offset 24
+    _pad0:          f32,        // offset 28
+    cursor_pos:     vec2<f32>,  // offset 32
+    _pad1:          vec2<f32>,  // offset 40
+    tint_color:     vec4<f32>,  // offset 48 — unused; kept for layout compat
+    dark_mode:      f32,        // offset 64
+    island_aspect:  f32,        // offset 68 — pill_w / pill_h (screen-space aspect ratio)
+    time:           f32,        // offset 72
+    glass_level:    u32,        // offset 76
+                                // Total: 80 bytes
 };
 
 @group(0) @binding(0) var<uniform> u: GlassUniforms;
-// Background texture (captured or DWM acrylic target)
-@group(0) @binding(1) var bg_tex: texture_2d<f32>;
-@group(0) @binding(2) var bg_smp: sampler;
-// Pre-blurred version (computed or DWM acrylic)
+@group(0) @binding(1) var bg_tex:   texture_2d<f32>;
+@group(0) @binding(2) var bg_smp:   sampler;
 @group(0) @binding(3) var blur_tex: texture_2d<f32>;
 @group(0) @binding(4) var blur_smp: sampler;
 
-// ─── Vertex shader ──────────────────────────────────────────────────────────
 struct VertexOut {
     @builtin(position) pos: vec4<f32>,
-    @location(0) uv: vec2<f32>,
+    @location(0)       uv:  vec2<f32>,
 };
 
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32) -> VertexOut {
-    // Full-screen triangle
-    var positions = array<vec2<f32>, 3>(
+    var pos = array<vec2<f32>, 3>(
         vec2<f32>(-1.0, -1.0),
         vec2<f32>( 3.0, -1.0),
         vec2<f32>(-1.0,  3.0),
@@ -55,41 +42,25 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VertexOut {
         vec2<f32>(0.0, -1.0),
     );
     var out: VertexOut;
-    out.pos = vec4<f32>(positions[vi], 0.0, 1.0);
+    out.pos = vec4<f32>(pos[vi], 0.0, 1.0);
     out.uv  = uvs[vi];
     return out;
 }
-
-// ─── SDF helpers ────────────────────────────────────────────────────────────
 
 fn sdf_rounded_rect(p: vec2<f32>, half_size: vec2<f32>, r: f32) -> f32 {
     let q = abs(p) - half_size + r;
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
-// Smooth concentric corner radius for child widgets
-fn child_radius(parent_r: f32, margin: f32) -> f32 {
-    return max(0.0, parent_r - margin);
-}
-
-// ─── Specular reflection ─────────────────────────────────────────────────────
-
 fn specular(uv_island: vec2<f32>, cursor: vec2<f32>) -> f32 {
-    // Treat the island surface as a curved mirror; cursor drives the
-    // highlight angle.  Simple Phong-style blinn-phong.
     let normal = normalize(vec3<f32>(uv_island - 0.5, 0.5));
-    let light = normalize(vec3<f32>(cursor - 0.5, 0.8));
-    let view  = vec3<f32>(0.0, 0.0, 1.0);
+    let light  = normalize(vec3<f32>(cursor - 0.5, 0.8));
+    let view   = vec3<f32>(0.0, 0.0, 1.0);
     let half_v = normalize(light + view);
-    let spec = pow(max(dot(normal, half_v), 0.0), 64.0);
-    return spec * 0.35;
+    return pow(max(dot(normal, half_v), 0.0), 64.0) * 0.25;
 }
-
-// ─── Refraction distortion ────────────────────────────────────────────────────
 
 fn refract_offset(uv_island: vec2<f32>, d: f32) -> vec2<f32> {
-    // Gradient of the SDF approximated as normal pointing outward from edge.
-    // Near the edge (|d| < 0.08) apply a lens-like displacement.
     let edge_t = 1.0 - smoothstep(0.0, 0.08, abs(d));
     let nx = uv_island.x - 0.5;
     let ny = uv_island.y - 0.5;
@@ -97,77 +68,68 @@ fn refract_offset(uv_island: vec2<f32>, d: f32) -> vec2<f32> {
     return vec2<f32>(nx, ny) / len * edge_t * u.refraction_mag;
 }
 
-// ─── Fragment shader ─────────────────────────────────────────────────────────
-
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let uv = in.uv;
 
-    // --- Island rect in UV space ---
     let ix = u.island_rect.x;
     let iy = u.island_rect.y;
     let iw = u.island_rect.z;
     let ih = u.island_rect.w;
 
-    // UV within island [0,1]
+    // UV within island [0,1]×[0,1]
     let uv_island = (uv - vec2<f32>(ix, iy)) / vec2<f32>(iw, ih);
 
-    // SDF of the pill shape in island UV space
-    let half = vec2<f32>(0.5, 0.5);
-    let r_norm = u.corner_radius;         // 0.5 = full pill
-    let r_px   = r_norm * min(iw, ih);     // radius in UV units of render target
-    let d = sdf_rounded_rect(uv_island - half, half, r_norm);
+    // Aspect-ratio corrected SDF so pill corners are circular, not elliptical.
+    // island_aspect = pill_width / pill_height in screen-space pixels.
+    let asp = max(u.island_aspect, 0.1);
+    let uv_ar    = vec2<f32>(uv_island.x * asp, uv_island.y);
+    let half_ar  = vec2<f32>(0.5 * asp, 0.5);
+    // corner_radius is in island-height units: 0.5 = semicircle (full pill).
+    let r_ar = u.corner_radius;
+    let d = sdf_rounded_rect(uv_ar - half_ar, half_ar, r_ar);
 
-    // Outside the island → fully transparent
+    // Outside pill → transparent.
     if d > 0.004 {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
 
     let alpha_aa = 1.0 - smoothstep(-0.004, 0.0, d);
 
-    // --- Refraction offset ---
+    // Refraction offset for High level.
     var bg_uv = uv;
     if u.glass_level >= 2u {
         let off = refract_offset(uv_island, d);
-        bg_uv = uv + off * vec2<f32>(iw, ih);
-        bg_uv = clamp(bg_uv, vec2<f32>(0.0), vec2<f32>(1.0));
+        bg_uv = clamp(uv + off * vec2<f32>(iw, ih), vec2<f32>(0.0), vec2<f32>(1.0));
     }
 
-    // --- Background sample ---
-    var bg: vec4<f32>;
-    if u.glass_level == 0u {
-        // Performance: solid tint only
-        bg = u.tint_color;
-    } else if u.glass_level == 1u {
-        // Basic: blurred background (DWM acrylic result in blur_tex)
-        bg = textureSample(blur_tex, blur_smp, bg_uv);
-    } else {
-        // High: captured + blurred background with refraction
-        bg = textureSample(blur_tex, blur_smp, bg_uv);
+    // Background sample.
+    var bg_col = vec3<f32>(0.0);
+    if u.glass_level == 2u {
+        bg_col = textureSample(blur_tex, blur_smp, bg_uv).rgb;
     }
 
-    // --- Tint blend ---
-    let tint_alpha = 0.25 + 0.15 * u.dark_mode;
-    bg = mix(bg, u.tint_color, tint_alpha);
+    // Near-black base — the pill is predominantly black like the Dynamic Island.
+    // Glass effects are layered on top at low opacity.
+    let black_base = vec3<f32>(0.012, 0.012, 0.016);
+    var col = mix(black_base, bg_col, 0.07 * f32(u.glass_level));
 
-    // --- Specular highlight ---
-    var spec_val = 0.0f;
+    // Specular highlight driven by cursor proximity.
     if u.glass_level >= 1u {
-        spec_val = specular(uv_island, u.cursor_pos);
+        col += specular(uv_island, u.cursor_pos) * 0.6;
     }
 
-    // Edge glow (rim light)
-    let rim = smoothstep(-0.012, -0.002, d) * (1.0 - smoothstep(-0.002, 0.0, d));
-    let rim_color = vec3<f32>(1.0, 1.0, 1.0) * (0.5 + 0.3 * u.dark_mode);
+    // Rim light — 1-px inner edge glow.
+    let rim = smoothstep(-0.016, -0.004, d) * (1.0 - smoothstep(-0.004, 0.0, d));
+    col += rim * 0.18;
 
-    // Shimmer animation along the top edge
-    let shimmer_x = fract(u.time * 0.4) * 1.2 - 0.1;
+    // Shimmer — a bright highlight that sweeps left-to-right slowly.
+    let shimmer_x    = fract(u.time * 0.35) * 1.2 - 0.1;
     let shimmer_dist = abs(uv_island.x - shimmer_x);
-    let shimmer = exp(-shimmer_dist * shimmer_dist * 60.0)
-                * smoothstep(0.0, 0.08, 0.1 - uv_island.y)
-                * 0.18;
-
-    var col = bg.rgb + spec_val + rim * rim_color + shimmer;
+    let shimmer = exp(-shimmer_dist * shimmer_dist * 55.0)
+                * smoothstep(0.0, 0.1, 0.12 - uv_island.y)
+                * 0.14;
+    col += shimmer;
 
     return vec4<f32>(col * alpha_aa, alpha_aa);
 }

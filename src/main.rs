@@ -18,7 +18,7 @@ use anyhow::Result;
 use crossbeam_channel::unbounded;
 use parking_lot::Mutex;
 use raw_window_handle::{HasRawWindowHandle, RawWindowHandle};
-use spring::Spring;
+use spring::{Spring, SpringConfig};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -42,6 +42,10 @@ use crate::{
     modules::ModuleEvent,
     render::{GlassUniforms, Renderer},
     settings::SettingsState,
+    theme::{
+        CANVAS_H, CANVAS_W, COMPACT_HEIGHT, COMPACT_MIN_WIDTH, EXPANDED_HEIGHT, EXPANDED_WIDTH,
+        TOP_MARGIN,
+    },
     ui::{IslandAction, IslandUiState},
     window::{reposition_overlay, set_clickthrough, ActivationRect},
 };
@@ -129,6 +133,7 @@ fn run() -> Result<()> {
 
     // ── egui ─────────────────────────────────────────────────────────────────
     let egui_ctx = egui::Context::default();
+    setup_fonts(&egui_ctx);
     let mut egui_state =
         egui_winit::State::new(egui_ctx.clone(), egui::ViewportId::ROOT, &*win, None, None);
     let mut egui_renderer = {
@@ -231,21 +236,26 @@ fn run() -> Result<()> {
     };
     let mut settings_state = SettingsState::new(cfg.lock().clone());
 
-    // Springs: omega0=18, zeta=1.0 (critically damped, snappy)
-    let mut spring_expand = Spring::new(18.0, 1.0);
-    let mut spring_alpha = Spring::new(10.0, 1.0);
+    // Three springs: width/height expand the pill shape, alpha fades it in/out.
+    let mut spring_width = Spring::with_config(SpringConfig::EXPAND);
+    let mut spring_height = Spring::with_config(SpringConfig::EXPAND);
+    let mut spring_alpha = Spring::with_config(SpringConfig::REVEAL);
+    // Respect the user's "Show animations" accessibility setting.
+    let reduce_motion = !system_animations_enabled();
 
     let mut phase = IslandPhase::Idle;
     let start_time = Instant::now();
+    let mut last_frame_time = Instant::now();
     let mut initial_render_done = false;
-    // High glass level: track last capture time for FPS limiting.
     let mut last_capture = Instant::now();
-    // Position of the island window (top-left in screen coords) for screen capture.
     let mut island_screen_pos: (i32, i32) = (0, 0);
+    // Demo cycling state.
+    let mut demo_step: usize = 0;
+    let mut demo_step_at = Instant::now() + Duration::from_millis(800);
 
-    // ── Demo mode: pre-populate state and show immediately ────────────────
+    // ── Demo mode: pre-populate module state ─────────────────────────────
     if demo_mode {
-        info!("Demo mode active");
+        info!("Demo mode active — cycling states");
         island_state.media = Some(modules::media::MediaState {
             title: "Blinding Lights".into(),
             artist: "The Weeknd".into(),
@@ -259,13 +269,14 @@ fn run() -> Result<()> {
             muted: false,
             device_name: String::new(),
         });
-        phase = IslandPhase::Hovered;
-        spring_alpha.snap(1.0);
-        spring_expand.snap(1.0);
-        win.set_visible(true);
-        unsafe {
-            set_clickthrough(hwnd, false);
-        }
+        island_state.mic = Some(modules::microphone::MicState { muted: false });
+        island_state.battery = Some(modules::battery::BatteryState {
+            present: true,
+            percent: 72,
+            charging: false,
+        });
+        island_state.reduce_motion = reduce_motion;
+        // Demo starts hidden; demo_step_at fires to begin the cycle.
     }
 
     // ── Main event loop ───────────────────────────────────────────────────
@@ -273,6 +284,9 @@ fn run() -> Result<()> {
         match event {
             // ── Custom user events ─────────────────────────────────────────
             Event::UserEvent(AppEvent::HoverEntered) => {
+                spring_width.retarget(SpringConfig::EXPAND);
+                spring_height.retarget(SpringConfig::EXPAND);
+                spring_alpha.retarget(SpringConfig::REVEAL);
                 phase = IslandPhase::Hovered;
                 win.set_visible(true);
                 unsafe {
@@ -282,6 +296,8 @@ fn run() -> Result<()> {
             }
             Event::UserEvent(AppEvent::HoverLeft) => {
                 if matches!(phase, IslandPhase::Hovered) {
+                    spring_width.retarget(SpringConfig::COLLAPSE);
+                    spring_height.retarget(SpringConfig::COLLAPSE);
                     let delay = cfg.lock().timing.hide_delay_ms;
                     phase = IslandPhase::Hiding {
                         until: Instant::now() + Duration::from_millis(delay),
@@ -488,24 +504,36 @@ fn run() -> Result<()> {
 
                 let elapsed = start_time.elapsed().as_secs_f32();
                 let size = win.inner_size();
-                let island_w = size.width as f32;
-                let island_h = size.height as f32;
+                let canvas_w_phys = size.width as f32;
+                let canvas_h_phys = size.height as f32;
+
+                // Normalised island rect for the glass shader (UV space, y=0 at top).
+                let scale = canvas_w_phys / CANVAS_W;
+                let ix = island_state.pill_x / CANVAS_W;
+                let iy = TOP_MARGIN / CANVAS_H;
+                let iw = island_state.pill_w / CANVAS_W;
+                let ih = island_state.pill_h / CANVAS_H;
+
+                // Corner radius in island-height units (0.5 = semicircle = full pill).
+                let compact_r = 0.5_f32;
+                let expanded_r = crate::theme::EXPANDED_RADIUS / island_state.pill_h.max(1.0);
+                let corner_radius =
+                    compact_r + (expanded_r - compact_r) * spring_height.x.clamp(0.0, 1.0);
+
+                let island_aspect = island_state.pill_w / island_state.pill_h.max(1.0);
+                let _ = scale; // used implicitly via pill_x/pill_w
 
                 let uniforms = GlassUniforms {
-                    island_rect: [0.0, 0.0, 1.0, 1.0],
-                    corner_radius: 0.5,
+                    island_rect: [ix, iy, iw, ih],
+                    corner_radius,
                     blur_strength: 12.0,
                     refraction_mag: 0.015,
                     _pad0: 0.0,
-                    cursor_pos: get_cursor_pos_normalised(hwnd, island_w, island_h),
+                    cursor_pos: get_cursor_pos_normalised(hwnd, canvas_w_phys, canvas_h_phys),
                     _pad1: [0.0, 0.0],
-                    tint_color: if island_state.dark_mode {
-                        [0.05, 0.05, 0.08, 0.72]
-                    } else {
-                        [0.95, 0.95, 0.98, 0.65]
-                    },
-                    dark_mode: if island_state.dark_mode { 1.0 } else { 0.0 },
-                    expand_t: spring_expand.x,
+                    tint_color: [0.0, 0.0, 0.0, 0.0], // unused; black base in shader
+                    dark_mode: 1.0,
+                    island_aspect,
                     time: elapsed,
                     glass_level: glass_level_to_u32(&cfg.lock().glass_level),
                 };
@@ -618,19 +646,112 @@ fn run() -> Result<()> {
                     _ => {}
                 }
 
-                // ── Spring integration (dt = 16 ms fixed) ─────────────────
-                let dt = 0.016_f32;
-                let target = if phase.is_visible() { 1.0_f32 } else { 0.0 };
-                spring_expand.step(target, dt);
-                spring_alpha.step(target, dt);
-                island_state.expand_t = spring_expand.x;
+                // ── Demo step cycling ─────────────────────────────────────
+                if demo_mode && now >= demo_step_at {
+                    let (next, ms): (usize, u64) = match demo_step {
+                        0 => {
+                            // compact pill appears
+                            win.set_visible(true);
+                            unsafe {
+                                set_clickthrough(hwnd, false);
+                            }
+                            spring_width.retarget(SpringConfig::EXPAND);
+                            spring_alpha.retarget(SpringConfig::REVEAL);
+                            (1, 2000)
+                        }
+                        1 => {
+                            // expand to full
+                            spring_height.retarget(SpringConfig::EXPAND);
+                            (2, 2800)
+                        }
+                        2 => {
+                            // collapse back to compact
+                            spring_width.retarget(SpringConfig::COLLAPSE);
+                            spring_height.retarget(SpringConfig::COLLAPSE);
+                            (3, 2000)
+                        }
+                        3 => {
+                            // brief notification pulse
+                            (4, 2000)
+                        }
+                        _ => {
+                            // fade out and loop
+                            spring_alpha.retarget(SpringConfig::REVEAL);
+                            (0, 1500)
+                        }
+                    };
+                    demo_step = next;
+                    demo_step_at = now + Duration::from_millis(ms);
+                }
 
-                // Hide window once spring has fully faded
-                if matches!(phase, IslandPhase::Idle) && spring_alpha.is_settled(0.0) {
+                // ── Spring targets from phase (or demo override) ───────────
+                let (width_target, height_target, alpha_target) = if demo_mode {
+                    match demo_step {
+                        1 => (1.0_f32, 0.0_f32, 1.0_f32), // compact visible
+                        2 => (1.0, 1.0, 1.0),             // expanded
+                        3 => (1.0, 0.0, 1.0),             // back to compact
+                        4 => (0.3, 0.0, 1.0),             // notification
+                        _ => (0.0, 0.0, 0.0),             // hidden
+                    }
+                } else {
+                    let vis = if phase.is_visible() { 1.0_f32 } else { 0.0 };
+                    let expand = matches!(phase, IslandPhase::Hovered);
+                    // Height spring only targets expand once width is sufficiently open.
+                    let ht = if expand && spring_width.x > 0.3 {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    (vis, ht, vis)
+                };
+
+                // ── Spring integration (real dt, capped at 50 ms) ─────────
+                let dt = last_frame_time.elapsed().as_secs_f32().min(0.05);
+                last_frame_time = now;
+
+                if reduce_motion {
+                    spring_width.snap(width_target);
+                    spring_height.snap(height_target);
+                    spring_alpha.snap(alpha_target);
+                } else {
+                    spring_width.step(width_target, dt);
+                    spring_height.step(height_target, dt);
+                    spring_alpha.step(alpha_target, dt);
+                }
+
+                // ── Compute pill dimensions ────────────────────────────────
+                let pill_w = (COMPACT_MIN_WIDTH
+                    + (EXPANDED_WIDTH - COMPACT_MIN_WIDTH) * spring_width.x.clamp(0.0, 1.5))
+                .max(COMPACT_MIN_WIDTH);
+                let pill_h = (COMPACT_HEIGHT
+                    + (EXPANDED_HEIGHT - COMPACT_HEIGHT) * spring_height.x.clamp(0.0, 1.5))
+                .max(COMPACT_HEIGHT);
+                let pill_x = (CANVAS_W - pill_w) * 0.5;
+                let content_alpha = (spring_height.x - 0.4).clamp(0.0, 0.6) / 0.6;
+
+                island_state.width_t = spring_width.x;
+                island_state.height_t = spring_height.x;
+                island_state.alpha_t = spring_alpha.x.clamp(0.0, 1.0);
+                island_state.content_alpha = content_alpha;
+                island_state.expand_t = spring_height.x;
+                island_state.pill_w = pill_w;
+                island_state.pill_h = pill_h;
+                island_state.pill_x = pill_x;
+                island_state.reduce_motion = reduce_motion;
+
+                // Hide window once alpha spring fully settles to 0.
+                if matches!(phase, IslandPhase::Idle)
+                    && spring_alpha.is_settled(0.0)
+                    && (!demo_mode || demo_step == 0)
+                {
                     win.set_visible(false);
                 }
 
-                if !initial_render_done || phase.is_visible() || !spring_alpha.is_settled(0.0) {
+                let animating = !spring_width.is_settled(width_target)
+                    || !spring_height.is_settled(height_target)
+                    || !spring_alpha.is_settled(alpha_target);
+
+                if !initial_render_done || phase.is_visible() || animating || demo_mode {
                     win.request_redraw();
                     elwt.set_control_flow(ControlFlow::Poll);
                 } else {
@@ -746,6 +867,72 @@ fn glass_level_to_u32(level: &GlassLevel) -> u32 {
         GlassLevel::Basic => 1,
         GlassLevel::High => 2,
     }
+}
+
+fn setup_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+
+    // Try Segoe UI Variable (Win11) then Segoe UI (Win10) for body text.
+    let segoe_paths = [
+        r"C:\Windows\Fonts\SegUIVar.ttf",
+        r"C:\Windows\Fonts\segoeui.ttf",
+    ];
+    for path in &segoe_paths {
+        if let Ok(data) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("segoe".to_owned(), egui::FontData::from_owned(data));
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                fonts
+                    .families
+                    .entry(family)
+                    .or_default()
+                    .insert(0, "segoe".to_owned());
+            }
+            break;
+        }
+    }
+
+    // Add Segoe MDL2 Assets as proportional fallback for icon codepoints.
+    // Private-Use-Area chars (U+E7xx–U+E9xx) not in Segoe UI will fall through to MDL2.
+    let mdl2_paths = [
+        r"C:\Windows\Fonts\segmdl2.ttf",
+        r"C:\Windows\Fonts\SegoeIcons.ttf",
+    ];
+    for path in &mdl2_paths {
+        if let Ok(data) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("mdl2".to_owned(), egui::FontData::from_owned(data));
+            fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .push("mdl2".to_owned());
+            break;
+        }
+    }
+
+    ctx.set_fonts(fonts);
+}
+
+fn system_animations_enabled() -> bool {
+    use windows::Win32::{
+        Foundation::BOOL,
+        UI::WindowsAndMessaging::{SystemParametersInfoW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS},
+    };
+    // SPI_GETCLIENTAREAANIMATION = 0x1042
+    let mut enabled = BOOL(1);
+    let ok = unsafe {
+        SystemParametersInfoW(
+            windows::Win32::UI::WindowsAndMessaging::SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut enabled as *mut _ as *mut std::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .is_ok();
+    !ok || enabled.as_bool()
 }
 
 fn set_autostart(enable: bool) -> Result<()> {
