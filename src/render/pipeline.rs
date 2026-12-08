@@ -16,7 +16,7 @@ pub struct GlassUniforms {
     pub _pad1: [f32; 2],       // offset 40 —  8 bytes  (WGSL vec4 align=16 → pad to 48)
     pub tint_color: [f32; 4],  // offset 48 — 16 bytes
     pub dark_mode: f32,        // offset 64 —  4 bytes
-    pub expand_t: f32,         // offset 68 —  4 bytes
+    pub island_aspect: f32,    // offset 68 —  pill_w / pill_h (screen-space aspect ratio)
     pub time: f32,             // offset 72 —  4 bytes
     pub glass_level: u32,      // offset 76 —  4 bytes
                                // Total: 80 bytes — matches GlassUniforms in glass.wgsl
@@ -34,7 +34,7 @@ impl Default for GlassUniforms {
             _pad1: [0.0, 0.0],
             tint_color: [0.1, 0.1, 0.12, 0.72],
             dark_mode: 1.0,
-            expand_t: 0.0,
+            island_aspect: 3.89, // compact pill default: 140/36
             time: 0.0,
             glass_level: 1,
         }

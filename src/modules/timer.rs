@@ -9,6 +9,7 @@ use std::{
 use tracing::info;
 
 pub const POMODORO_WORK_SECS: u64 = 25 * 60;
+#[allow(dead_code)]
 pub const POMODORO_BREAK_SECS: u64 = 5 * 60;
 
 #[derive(Debug, Clone, Default)]

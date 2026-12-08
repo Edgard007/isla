@@ -1,5 +1,6 @@
 use super::ActivationRect;
 use crate::config::IslandConfig;
+use crate::theme::{CANVAS_H, CANVAS_W};
 use anyhow::Result;
 use raw_window_handle::{HasRawWindowHandle, RawWindowHandle};
 use windows::Win32::{
@@ -12,17 +13,14 @@ use winit::{
     window::{Window, WindowBuilder},
 };
 
-pub const ISLAND_W_LOGICAL: u32 = 300;
-pub const ISLAND_H_LOGICAL: u32 = 36;
-
 pub fn create_overlay(
     el: &EventLoopWindowTarget<crate::AppEvent>,
     cfg: &IslandConfig,
 ) -> Result<Window> {
     let zone = ActivationRect::compute(cfg);
     let scale = zone.dpi as f64 / 96.0;
-    let w = (ISLAND_W_LOGICAL as f64 * scale) as u32;
-    let h = (ISLAND_H_LOGICAL as f64 * scale) as u32;
+    let w = (CANVAS_W as f64 * scale) as u32;
+    let h = (CANVAS_H as f64 * scale) as u32;
 
     let win = WindowBuilder::new()
         .with_title("Isla")
@@ -90,8 +88,8 @@ pub unsafe fn set_clickthrough(hwnd: HWND, enable: bool) {
 pub unsafe fn reposition_overlay(hwnd: HWND, cfg: &IslandConfig) {
     let zone = ActivationRect::compute(cfg);
     let scale = zone.dpi as f64 / 96.0;
-    let w = (ISLAND_W_LOGICAL as f64 * scale) as i32;
-    let h = (ISLAND_H_LOGICAL as f64 * scale) as i32;
+    let w = (CANVAS_W as f64 * scale) as i32;
+    let h = (CANVAS_H as f64 * scale) as i32;
     let x = zone.x + (zone.w - w) / 2;
     let y = zone.y;
     let _ = SetWindowPos(
