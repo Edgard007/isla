@@ -157,6 +157,7 @@ fn run() -> Result<()> {
 
     // ── egui ─────────────────────────────────────────────────────────────────
     let egui_ctx = egui::Context::default();
+    egui_ctx.set_visuals(egui::Visuals::dark());
     setup_fonts(&egui_ctx);
     let mut egui_state =
         egui_winit::State::new(egui_ctx.clone(), egui::ViewportId::ROOT, &*win, None, None);
@@ -732,6 +733,9 @@ fn run() -> Result<()> {
                                 warn!("overlay styles (settings open): {e:#}");
                             }
                             resize_for_settings(hwnd, zone.dpi);
+                            // apply_overlay_styles sets WS_EX_TRANSPARENT; remove it so
+                            // the settings panel receives mouse input.
+                            set_clickthrough(hwnd, false);
                         }
                         win.set_visible(true);
                         // Hide the glass pill while settings is showing.
