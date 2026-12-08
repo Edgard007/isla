@@ -1,7 +1,10 @@
 use super::{SettingsSection, SettingsState};
 use crate::{
     config::{GlassLevel, IslandConfig},
-    modules::peripheral::{BatteryInfo, DeviceKind, PeripheralDevice},
+    modules::peripheral::{
+        diagnosis::{HidDeviceDiag, HidVerdict},
+        BatteryInfo, DeviceKind, PeripheralDevice,
+    },
     theme::Tokens,
 };
 use egui::{
@@ -180,7 +183,9 @@ fn render_content(ui: &mut Ui, state: &mut SettingsState, changed: &mut bool) {
                         section_appearance(ui, &mut state.cfg, &t, changed)
                     }
                     SettingsSection::Modules => section_modules(ui, &mut state.cfg, &t, changed),
-                    SettingsSection::Peripherals => section_peripherals(ui, &state.peripherals, &t),
+                    SettingsSection::Peripherals => {
+                        section_peripherals(ui, &state.peripherals, &state.hid_diag, &t)
+                    }
                     SettingsSection::Advanced => section_advanced(ui, &mut state.cfg, &t, changed),
                     SettingsSection::About => section_about(ui, &t),
                 }
@@ -605,7 +610,12 @@ fn section_modules(ui: &mut Ui, cfg: &mut IslandConfig, t: &Tokens, changed: &mu
     });
 }
 
-fn section_peripherals(ui: &mut Ui, devices: &[PeripheralDevice], t: &Tokens) {
+fn section_peripherals(
+    ui: &mut Ui,
+    devices: &[PeripheralDevice],
+    diag: &[HidDeviceDiag],
+    t: &Tokens,
+) {
     section_title(ui, "Peripherals", t);
 
     if devices.is_empty() {
@@ -617,62 +627,116 @@ fn section_peripherals(ui: &mut Ui, devices: &[PeripheralDevice], t: &Tokens) {
             );
             ui.add_space(t.sp1);
             ui.label(
-                RichText::new("Isla supports Logitech wireless devices (HID++ 2.0) via USB Unifying, Bolt, or Lightspeed receivers.\nMake sure the receiver is connected and the Peripheral battery module is enabled.")
-                    .font(FontId::new(t.font_caption, FontFamily::Proportional))
-                    .color(Color32::from_white_alpha(89)),
+                RichText::new(
+                    "Isla supports Logitech wireless devices (HID++ 2.0) via USB Unifying, \
+                     Bolt, or Lightspeed receivers. Make sure the receiver is plugged in and \
+                     the Peripheral battery module is enabled in Modules.",
+                )
+                .font(FontId::new(t.font_caption, FontFamily::Proportional))
+                .color(Color32::from_white_alpha(89)),
             );
         });
-        return;
+    } else {
+        card(ui, t, |ui| {
+            for (i, device) in devices.iter().enumerate() {
+                if i > 0 {
+                    ui.separator();
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let ico = device_icon(device.kind);
+                    ui.label(
+                        RichText::new(ico)
+                            .font(FontId::new(t.font_icon, FontFamily::Proportional))
+                            .color(Color32::from_white_alpha(180)),
+                    );
+                    ui.add_space(t.sp2);
+
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(&device.name)
+                                .font(FontId::new(t.font_body, FontFamily::Proportional))
+                                .color(Color32::from_white_alpha(220)),
+                        );
+                        ui.label(
+                            RichText::new(device.kind.label())
+                                .font(FontId::new(t.font_caption, FontFamily::Proportional))
+                                .color(Color32::from_white_alpha(89)),
+                        );
+                    });
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (batt_text, batt_color) = battery_label(&device.battery);
+                        ui.label(
+                            RichText::new(batt_text)
+                                .font(FontId::new(t.font_body, FontFamily::Monospace))
+                                .color(batt_color),
+                        );
+                    });
+                });
+            }
+        });
+
+        ui.add_space(t.sp2);
+        ui.label(
+            RichText::new(
+                "Scan interval: 5 min. Battery % via HID++ 2.0 feature 0x1004 \
+                 (IUnifiedBattery) or 0x1000 (IBattery).",
+            )
+            .font(FontId::new(t.font_caption, FontFamily::Proportional))
+            .color(Color32::from_white_alpha(60)),
+        );
     }
 
-    card(ui, t, |ui| {
-        for (i, device) in devices.iter().enumerate() {
-            if i > 0 {
-                ui.separator();
+    // HID scan results (populated at startup)
+    if !diag.is_empty() {
+        ui.add_space(t.sp3);
+        section_title(ui, "HID Diagnosis", t);
+
+        card(ui, t, |ui| {
+            for (i, entry) in diag.iter().enumerate() {
+                if i > 0 {
+                    ui.separator();
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.vertical(|ui| {
+                        let label = if entry.product.is_empty() {
+                            &entry.manufacturer
+                        } else {
+                            &entry.product
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "{} {:04X}:{:04X} iface {}",
+                                label, entry.vid, entry.pid, entry.interface,
+                            ))
+                            .font(FontId::new(t.font_caption, FontFamily::Monospace))
+                            .color(Color32::from_white_alpha(180)),
+                        );
+                        let verdict_color = match entry.verdict {
+                            HidVerdict::LogitechOk { .. } => Color32::from_rgb(48, 209, 88),
+                            HidVerdict::LogitechBlocked => Color32::from_rgb(255, 159, 10),
+                            _ => Color32::from_white_alpha(89),
+                        };
+                        ui.label(
+                            RichText::new(entry.verdict.label())
+                                .font(FontId::new(t.font_caption, FontFamily::Proportional))
+                                .color(verdict_color),
+                        );
+                    });
+                });
             }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                // Device type icon
-                let ico = device_icon(device.kind);
-                ui.label(
-                    RichText::new(ico)
-                        .font(FontId::new(t.font_icon, FontFamily::Proportional))
-                        .color(Color32::from_white_alpha(180)),
-                );
-                ui.add_space(t.sp2);
+        });
 
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(&device.name)
-                            .font(FontId::new(t.font_body, FontFamily::Proportional))
-                            .color(Color32::from_white_alpha(220)),
-                    );
-                    ui.label(
-                        RichText::new(device.kind.label())
-                            .font(FontId::new(t.font_caption, FontFamily::Proportional))
-                            .color(Color32::from_white_alpha(89)),
-                    );
-                });
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let (batt_text, batt_color) = battery_label(&device.battery);
-                    ui.label(
-                        RichText::new(batt_text)
-                            .font(FontId::new(t.font_body, FontFamily::Monospace))
-                            .color(batt_color),
-                    );
-                });
-            });
-        }
-    });
-
-    ui.add_space(t.sp2);
-    ui.label(
-        RichText::new(
-            "Scan interval: 5 minutes. Battery percentage via HID++ 2.0 feature 0x1000 or 0x1004.",
-        )
-        .font(FontId::new(t.font_caption, FontFamily::Proportional))
-        .color(Color32::from_white_alpha(60)),
-    );
+        ui.add_space(t.sp2);
+        ui.label(
+            RichText::new(
+                "Redragon 2.4 GHz: proprietary protocol, not publicly documented. \
+                 Battery level not available via HID standard reports.",
+            )
+            .font(FontId::new(t.font_caption, FontFamily::Proportional))
+            .color(Color32::from_white_alpha(60)),
+        );
+    }
 }
 
 fn section_advanced(ui: &mut Ui, cfg: &mut IslandConfig, t: &Tokens, changed: &mut bool) {

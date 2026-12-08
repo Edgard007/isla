@@ -23,6 +23,8 @@ pub struct SettingsState {
     pub section: SettingsSection,
     /// Peripheral devices last reported by the peripheral module.
     pub peripherals: Vec<crate::modules::peripheral::PeripheralDevice>,
+    /// HID scan run once at startup for the Peripherals diagnostics page.
+    pub hid_diag: Vec<crate::modules::peripheral::diagnosis::HidDeviceDiag>,
 }
 
 impl SettingsState {
@@ -32,6 +34,7 @@ impl SettingsState {
             open: false,
             section: SettingsSection::default(),
             peripherals: Vec::new(),
+            hid_diag: Vec::new(),
         }
     }
 }

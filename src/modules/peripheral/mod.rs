@@ -1,5 +1,6 @@
-mod hidpp;
-mod logitech;
+pub mod diagnosis;
+pub mod hidpp;
+pub mod logitech;
 mod provider;
 mod types;
 
