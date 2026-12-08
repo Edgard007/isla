@@ -21,6 +21,8 @@ pub struct SettingsState {
     pub cfg: IslandConfig,
     pub open: bool,
     pub section: SettingsSection,
+    /// Set to true when the user clicks "Quit Isla" in General (main loop handles it).
+    pub quit_requested: bool,
     /// Peripheral devices last reported by the peripheral module.
     pub peripherals: Vec<crate::modules::peripheral::PeripheralDevice>,
     /// HID scan run once at startup for the Peripherals diagnostics page.
@@ -33,6 +35,7 @@ impl SettingsState {
             cfg,
             open: false,
             section: SettingsSection::default(),
+            quit_requested: false,
             peripherals: Vec::new(),
             hid_diag: Vec::new(),
         }

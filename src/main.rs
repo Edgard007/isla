@@ -26,7 +26,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 use tracing_subscriber::EnvFilter;
 use windows::Win32::{Foundation::HWND, System::Threading::CreateMutexW};
 use winit::{
@@ -62,6 +62,7 @@ pub enum AppEvent {
     OpenSettings,
     CheckUpdate,
     UpdateAvailable { version: String, url: String },
+    PauseIsland,
     Quit,
 }
 
@@ -88,6 +89,22 @@ fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env().add_directive("isla=info".parse().unwrap()))
         .init();
+
+    // Log panics via tracing before the process unwinds, so the error appears
+    // in the log file even when the console is not visible (release builds).
+    std::panic::set_hook(Box::new(|info| {
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_else(|| "<unknown>".into());
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(|s| s.as_str()))
+            .unwrap_or("<non-string panic>");
+        error!("panic at {location}: {payload}");
+    }));
 
     if let Err(e) = run() {
         error!("Fatal: {e:#}");
@@ -287,6 +304,7 @@ fn run() -> Result<()> {
         match event {
             // ── Custom user events ─────────────────────────────────────────
             Event::UserEvent(AppEvent::HoverEntered) => {
+                debug!("phase: {:?} -> Hovered (hover entered)", phase);
                 spring_width.retarget(SpringConfig::EXPAND);
                 spring_height.retarget(SpringConfig::EXPAND);
                 spring_alpha.retarget(SpringConfig::REVEAL);
@@ -310,7 +328,24 @@ fn run() -> Result<()> {
             }
             Event::UserEvent(AppEvent::ModuleEvent(ref ev)) => {
                 match ev {
-                    ModuleEvent::Media(s) => island_state.media = Some(s.clone()),
+                    ModuleEvent::Media(s) => {
+                        // When media transitions to Paused (not Playing), show briefly then
+                        // auto-hide after the configurable paused_show_ms window.
+                        if s.play_state == modules::media::PlayState::Paused
+                            && !matches!(phase, IslandPhase::Hovered)
+                        {
+                            let ms = cfg.lock().timing.paused_show_ms;
+                            debug!("phase: {:?} -> Notify (media paused, {}ms)", phase, ms);
+                            phase = IslandPhase::Notify {
+                                until: Instant::now() + Duration::from_millis(ms),
+                            };
+                            win.set_visible(true);
+                            unsafe {
+                                set_clickthrough(hwnd, true);
+                            }
+                        }
+                        island_state.media = Some(s.clone());
+                    }
                     ModuleEvent::MediaCleared => island_state.media = None,
                     ModuleEvent::Volume(s) => island_state.volume = Some(s.clone()),
                     ModuleEvent::Microphone(s) => island_state.mic = Some(s.clone()),
@@ -333,6 +368,7 @@ fn run() -> Result<()> {
                         } else {
                             cfg.lock().timing.notification_show_ms
                         };
+                        debug!("phase: {:?} -> Notify (ShowBriefly {}ms)", phase, show_ms);
                         phase = IslandPhase::Notify {
                             until: Instant::now() + Duration::from_millis(show_ms),
                         };
@@ -350,6 +386,7 @@ fn run() -> Result<()> {
                 } else {
                     cfg.lock().timing.notification_show_ms
                 };
+                debug!("phase: {:?} -> Notify (ShowBriefly {}ms)", phase, dur);
                 phase = IslandPhase::Notify {
                     until: Instant::now() + Duration::from_millis(dur),
                 };
@@ -362,6 +399,7 @@ fn run() -> Result<()> {
             Event::UserEvent(AppEvent::ToggleVisible) => {
                 match &phase {
                     IslandPhase::Idle => {
+                        debug!("phase: Idle -> Hovered (ToggleVisible)");
                         phase = IslandPhase::Hovered;
                         win.set_visible(true);
                         unsafe {
@@ -369,13 +407,25 @@ fn run() -> Result<()> {
                         }
                     }
                     _ => {
+                        debug!("phase: {:?} -> Idle (ToggleVisible)", phase);
                         phase = IslandPhase::Idle;
                         win.set_visible(false);
                     }
                 }
                 win.request_redraw();
             }
+            // Hide island without quitting; resumes when cursor re-enters activation zone.
+            Event::UserEvent(AppEvent::PauseIsland) => {
+                debug!("phase: {:?} -> Idle (PauseIsland)", phase);
+                phase = IslandPhase::Idle;
+                win.set_visible(false);
+                unsafe {
+                    set_clickthrough(hwnd, true);
+                }
+                win.request_redraw();
+            }
             Event::UserEvent(AppEvent::OpenSettings) => {
+                debug!("phase: {:?} -> Hovered (OpenSettings)", phase);
                 settings_state.open = true;
                 phase = IslandPhase::Hovered;
                 win.set_visible(true);
@@ -473,12 +523,23 @@ fn run() -> Result<()> {
                             handle_actions(actions, &mut island_state, &mut settings_state);
                         });
                     if settings_state.open {
+                        let prev_autostart = cfg.lock().autostart;
                         let changed = settings::render_settings(ctx, &mut settings_state);
                         if changed {
+                            let new_autostart = settings_state.cfg.autostart;
                             *cfg.lock() = settings_state.cfg.clone();
                             if let Err(e) = config::save(&cfg.lock()) {
                                 warn!("Save config: {e:#}");
                             }
+                            if prev_autostart != new_autostart {
+                                if let Err(e) = set_autostart(new_autostart) {
+                                    warn!("Autostart registry update: {e:#}");
+                                }
+                            }
+                        }
+                        if settings_state.quit_requested {
+                            settings_state.quit_requested = false;
+                            let _ = el_proxy.send_event(AppEvent::Quit);
                         }
                     }
                 });
@@ -602,6 +663,19 @@ fn run() -> Result<()> {
             Event::AboutToWait => {
                 let now = Instant::now();
 
+                // Re-show the window if it was hidden externally (e.g. Win+D / "Show desktop").
+                // WS_EX_TOOLWINDOW does not protect against all ShowDesktop implementations.
+                // is_visible() returns Option<bool>; treat None (unsupported platform) as visible.
+                if phase.is_visible() && win.is_visible() == Some(false) {
+                    win.set_visible(true);
+                }
+
+                // Restore if minimised via SC_MINIMIZE (Win+Down or programmatic).
+                // WS_EX_NOACTIVATE prevents most paths but be defensive.
+                if phase.is_visible() && win.is_minimized() == Some(true) {
+                    win.set_minimized(false);
+                }
+
                 // Track island screen position for High glass capture.
                 {
                     use windows::Win32::{
@@ -640,6 +714,7 @@ fn run() -> Result<()> {
 
                     if in_open_zone && !matches!(phase, IslandPhase::Hovered) {
                         info!("HoverEntered — showing island");
+                        debug!("phase: {:?} -> Hovered (cursor in zone)", phase);
                         phase = IslandPhase::Hovered;
                         win.set_visible(true);
                         unsafe {
@@ -652,6 +727,7 @@ fn run() -> Result<()> {
                     {
                         // Cursor left the pill + margin; start the hide countdown.
                         let delay = cfg.lock().timing.hide_delay_ms;
+                        debug!("phase: Hovered -> Hiding (cursor left, {}ms)", delay);
                         phase = IslandPhase::Hiding {
                             until: now + Duration::from_millis(delay),
                         };
@@ -663,10 +739,12 @@ fn run() -> Result<()> {
                 // ── State machine transitions ──────────────────────────────
                 match &phase.clone() {
                     IslandPhase::Hiding { until } if now >= *until => {
+                        debug!("phase: Hiding -> Idle (timeout)");
                         phase = IslandPhase::Idle;
                     }
                     IslandPhase::Notify { until } if now >= *until => {
                         let delay = cfg.lock().timing.hide_delay_ms;
+                        debug!("phase: Notify -> Hiding (expired, {}ms)", delay);
                         phase = IslandPhase::Hiding {
                             until: now + Duration::from_millis(delay),
                         };
