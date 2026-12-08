@@ -193,45 +193,50 @@ fn render_sidebar(ui: &mut Ui, section: &mut SettingsSection, open: &mut bool) {
 
 fn render_content(ui: &mut Ui, state: &mut SettingsState, changed: &mut bool) {
     let t = Tokens::dark();
-    let content_rect =
-        Rect::from_min_size(ui.cursor().min, Vec2::new(WIN_W - SIDEBAR_W - 1.0, WIN_H));
 
-    // Thin divider between sidebar and content
+    // Thin vertical divider at the left edge of the content column.
+    let top = ui.cursor().min;
     ui.painter().line_segment(
-        [
-            Pos2::new(content_rect.min.x, content_rect.min.y),
-            Pos2::new(content_rect.min.x, content_rect.max.y),
-        ],
+        [top, Pos2::new(top.x, top.y + WIN_H)],
         Stroke::new(1.0_f32, Color32::from_white_alpha(12)),
     );
 
-    let pad = 20.0;
-    let inner_rect = content_rect.shrink2(Vec2::new(pad, 0.0));
+    // Horizontal padding via Frame so the ScrollArea clip rect stays correct.
+    Frame::none()
+        .inner_margin(Margin::symmetric(20.0, 0.0))
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_source("settings-scroll")
+                .max_height(WIN_H - 2.0)
+                .show(ui, |ui| {
+                    ui.add_space(20.0);
 
-    ui.allocate_ui_at_rect(inner_rect, |ui| {
-        egui::ScrollArea::vertical()
-            .id_source("settings-scroll")
-            .show(ui, |ui| {
-                ui.add_space(20.0);
+                    match state.section {
+                        SettingsSection::General => section_general(
+                            ui,
+                            &mut state.cfg,
+                            &t,
+                            changed,
+                            &mut state.quit_requested,
+                        ),
+                        SettingsSection::Appearance => {
+                            section_appearance(ui, &mut state.cfg, &t, changed)
+                        }
+                        SettingsSection::Modules => {
+                            section_modules(ui, &mut state.cfg, &t, changed)
+                        }
+                        SettingsSection::Peripherals => {
+                            section_peripherals(ui, &state.peripherals, &state.hid_diag, &t)
+                        }
+                        SettingsSection::Advanced => {
+                            section_advanced(ui, &mut state.cfg, &t, changed)
+                        }
+                        SettingsSection::About => section_about(ui, &t),
+                    }
 
-                match state.section {
-                    SettingsSection::General => {
-                        section_general(ui, &mut state.cfg, &t, changed, &mut state.quit_requested)
-                    }
-                    SettingsSection::Appearance => {
-                        section_appearance(ui, &mut state.cfg, &t, changed)
-                    }
-                    SettingsSection::Modules => section_modules(ui, &mut state.cfg, &t, changed),
-                    SettingsSection::Peripherals => {
-                        section_peripherals(ui, &state.peripherals, &state.hid_diag, &t)
-                    }
-                    SettingsSection::Advanced => section_advanced(ui, &mut state.cfg, &t, changed),
-                    SettingsSection::About => section_about(ui, &t),
-                }
-
-                ui.add_space(20.0);
-            });
-    });
+                    ui.add_space(20.0);
+                });
+        });
 }
 
 fn section_title(ui: &mut Ui, title: &str, t: &Tokens) {
