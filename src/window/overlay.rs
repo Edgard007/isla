@@ -1,3 +1,6 @@
+use super::ActivationRect;
+use crate::config::IslandConfig;
+use crate::theme::{CANVAS_H, CANVAS_W};
 use anyhow::Result;
 use raw_window_handle::{HasRawWindowHandle, RawWindowHandle};
 use windows::Win32::{
@@ -9,11 +12,6 @@ use winit::{
     event_loop::EventLoopWindowTarget,
     window::{Window, WindowBuilder},
 };
-use crate::config::IslandConfig;
-use super::ActivationRect;
-
-pub const ISLAND_W_LOGICAL: u32 = 300;
-pub const ISLAND_H_LOGICAL: u32 = 36;
 
 pub fn create_overlay(
     el: &EventLoopWindowTarget<crate::AppEvent>,
@@ -21,8 +19,8 @@ pub fn create_overlay(
 ) -> Result<Window> {
     let zone = ActivationRect::compute(cfg);
     let scale = zone.dpi as f64 / 96.0;
-    let w = (ISLAND_W_LOGICAL as f64 * scale) as u32;
-    let h = (ISLAND_H_LOGICAL as f64 * scale) as u32;
+    let w = (CANVAS_W as f64 * scale) as u32;
+    let h = (CANVAS_H as f64 * scale) as u32;
 
     let win = WindowBuilder::new()
         .with_title("Isla")
@@ -35,7 +33,9 @@ pub fn create_overlay(
 
     let hwnd = hwnd_of(&win);
     // SAFETY: hwnd is valid; win was just created.
-    unsafe { apply_overlay_styles(hwnd)?; }
+    unsafe {
+        apply_overlay_styles(hwnd)?;
+    }
 
     let x = zone.x + (zone.w - w as i32) / 2;
     let y = zone.y;
@@ -76,7 +76,11 @@ pub unsafe fn apply_overlay_styles(hwnd: HWND) -> Result<()> {
 /// SAFETY: hwnd must be valid.
 pub unsafe fn set_clickthrough(hwnd: HWND, enable: bool) {
     let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-    let new_ex = if enable { ex | WS_EX_TRANSPARENT.0 } else { ex & !WS_EX_TRANSPARENT.0 };
+    let new_ex = if enable {
+        ex | WS_EX_TRANSPARENT.0
+    } else {
+        ex & !WS_EX_TRANSPARENT.0
+    };
     SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex as i32);
 }
 
@@ -84,9 +88,17 @@ pub unsafe fn set_clickthrough(hwnd: HWND, enable: bool) {
 pub unsafe fn reposition_overlay(hwnd: HWND, cfg: &IslandConfig) {
     let zone = ActivationRect::compute(cfg);
     let scale = zone.dpi as f64 / 96.0;
-    let w = (ISLAND_W_LOGICAL as f64 * scale) as i32;
-    let h = (ISLAND_H_LOGICAL as f64 * scale) as i32;
+    let w = (CANVAS_W as f64 * scale) as i32;
+    let h = (CANVAS_H as f64 * scale) as i32;
     let x = zone.x + (zone.w - w) / 2;
     let y = zone.y;
-    let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    let _ = SetWindowPos(
+        hwnd,
+        HWND_TOPMOST,
+        x,
+        y,
+        w,
+        h,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+    );
 }

@@ -1,18 +1,24 @@
 // In debug builds keep a console so tracing logs are visible.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod capture;
 mod config;
-mod window;
 mod hover;
-mod render;
-mod ui;
 mod modules;
+mod render;
 mod settings;
+mod spring;
+mod theme;
+mod tray;
+mod ui;
+mod updater;
+mod window;
 
 use anyhow::Result;
 use crossbeam_channel::unbounded;
 use parking_lot::Mutex;
 use raw_window_handle::{HasRawWindowHandle, RawWindowHandle};
+use spring::{Spring, SpringConfig};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -22,25 +28,26 @@ use std::{
 };
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
+use windows::Win32::{Foundation::HWND, System::Threading::CreateMutexW};
 use winit::{
     dpi::PhysicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop, EventLoopBuilder},
     platform::windows::EventLoopBuilderExtWindows,
 };
-use windows::Win32::{
-    Foundation::HWND,
-    System::Threading::CreateMutexW,
-};
 
 use crate::{
     config::GlassLevel,
     hover::HoverEvent,
     modules::ModuleEvent,
-    render::{Renderer, GlassUniforms},
+    render::{GlassUniforms, Renderer},
     settings::SettingsState,
-    ui::{IslandUiState, IslandAction},
-    window::{ActivationRect, set_clickthrough, reposition_overlay},
+    theme::{
+        CANVAS_H, CANVAS_W, COMPACT_HEIGHT, COMPACT_MIN_WIDTH, EXPANDED_HEIGHT, EXPANDED_WIDTH,
+        TOP_MARGIN,
+    },
+    ui::{IslandAction, IslandUiState},
+    window::{reposition_overlay, set_clickthrough, ActivationRect, PersistenceRect, PillGeometry},
 };
 
 /// Custom winit events for cross-thread signalling.
@@ -51,13 +58,35 @@ pub enum AppEvent {
     ModuleEvent(ModuleEvent),
     ShowBriefly { ms: u64 },
     ConfigChanged,
+    ToggleVisible,
+    OpenSettings,
+    CheckUpdate,
+    UpdateAvailable { version: String, url: String },
     Quit,
+}
+
+/// Explicit island visibility phase.
+#[derive(Debug, Clone)]
+enum IslandPhase {
+    /// Fully hidden, no animation running.
+    Idle,
+    /// Cursor is in activation zone.
+    Hovered,
+    /// Briefly visible for a notification, with an expiry deadline.
+    Notify { until: Instant },
+    /// Cursor left; waiting out hide_delay_ms before transitioning to Idle.
+    Hiding { until: Instant },
+}
+
+impl IslandPhase {
+    fn is_visible(&self) -> bool {
+        !matches!(self, IslandPhase::Idle)
+    }
 }
 
 fn main() {
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::from_default_env()
-            .add_directive("isla=info".parse().unwrap()))
+        .with_env_filter(EnvFilter::from_default_env().add_directive("isla=info".parse().unwrap()))
         .init();
 
     if let Err(e) = run() {
@@ -67,10 +96,10 @@ fn main() {
 }
 
 fn run() -> Result<()> {
+    let demo_mode = std::env::args().any(|a| a == "--demo");
+
     // ── Single instance guard ─────────────────────────────────────────────
-    let _mutex = unsafe {
-        CreateMutexW(None, true, windows::core::w!("IslaAppMutex"))
-    };
+    let _mutex = unsafe { CreateMutexW(None, true, windows::core::w!("IslaAppMutex")) };
     let last_error = unsafe { windows::Win32::Foundation::GetLastError() };
     if last_error == windows::Win32::Foundation::ERROR_ALREADY_EXISTS {
         info!("Isla already running; exiting");
@@ -96,21 +125,17 @@ fn run() -> Result<()> {
     let hwnd = hwnd_from_window(&win);
 
     // ── Renderer ─────────────────────────────────────────────────────────────
-    let glass_level = cfg.lock().glass_level.clone();
-    let renderer = Arc::new(Mutex::new(
-        pollster::block_on(Renderer::new(win.clone(), glass_level))?,
-    ));
+    let renderer = Arc::new(Mutex::new(pollster::block_on(Renderer::new(
+        win.clone(),
+        cfg.lock().glass_level.clone(),
+    ))?));
     info!("GPU renderer initialised");
 
     // ── egui ─────────────────────────────────────────────────────────────────
     let egui_ctx = egui::Context::default();
-    let mut egui_state = egui_winit::State::new(
-        egui_ctx.clone(),
-        egui::ViewportId::ROOT,
-        &*win,
-        None,
-        None,
-    );
+    setup_fonts(&egui_ctx);
+    let mut egui_state =
+        egui_winit::State::new(egui_ctx.clone(), egui::ViewportId::ROOT, &*win, None, None);
     let mut egui_renderer = {
         let rend = renderer.lock();
         egui_wgpu::Renderer::new(&rend.device, rend.surface_config.format, None, 1)
@@ -122,14 +147,12 @@ fn run() -> Result<()> {
     let hook_stop = Arc::new(AtomicBool::new(false));
     let hook_stop_clone = hook_stop.clone();
 
-    std::thread::Builder::new()
-        .name("isla-hook".into())
-        .spawn(move || {
-            match hover::install_hook(zone, hover_tx) {
-                Ok(_guard) => hover::run_hook_pump(hook_stop_clone),
-                Err(e) => error!("Failed to install hook: {e:#}"),
-            }
-        })?;
+    std::thread::Builder::new().name("isla-hook".into()).spawn(
+        move || match hover::install_hook(zone, hover_tx) {
+            Ok(_guard) => hover::run_hook_pump(hook_stop_clone),
+            Err(e) => error!("Failed to install hook: {e:#}"),
+        },
+    )?;
 
     let el_proxy_bridge = el_proxy.clone();
     std::thread::Builder::new()
@@ -137,9 +160,8 @@ fn run() -> Result<()> {
         .spawn(move || {
             while let Ok(ev) = hover_rx.recv() {
                 let app_ev = match ev {
-                    HoverEvent::Entered   => AppEvent::HoverEntered,
-                    HoverEvent::Left      => AppEvent::HoverLeft,
-                    HoverEvent::FileDrag  => AppEvent::ShowBriefly { ms: 0 },
+                    HoverEvent::Entered => AppEvent::HoverEntered,
+                    HoverEvent::Left => AppEvent::HoverLeft,
                 };
                 let _ = el_proxy_bridge.send_event(app_ev);
             }
@@ -147,7 +169,7 @@ fn run() -> Result<()> {
 
     // ── Modules ──────────────────────────────────────────────────────────────
     let (mod_tx, mod_rx) = unbounded::<ModuleEvent>();
-    let _modules = modules::build_modules(&cfg.lock().modules, mod_tx);
+    let mut modules = modules::build_modules(&cfg.lock().modules, mod_tx);
 
     let el_proxy_mod = el_proxy.clone();
     std::thread::Builder::new()
@@ -178,94 +200,269 @@ fn run() -> Result<()> {
             })?;
     }
 
+    // ── System tray ──────────────────────────────────────────────────────
+    let _tray = match tray::TrayHandle::spawn(el_proxy.clone()) {
+        Ok(h) => Some(h),
+        Err(e) => {
+            warn!("Tray icon failed to start: {e:#}");
+            None
+        }
+    };
+
+    // ── Auto-update check (background, non-blocking) ──────────────────────
+    let el_proxy_upd = el_proxy.clone();
+    if let Err(e) = std::thread::Builder::new()
+        .name("isla-updater".into())
+        .spawn(move || match updater::check_for_update() {
+            Ok(Some(release)) => {
+                if let Some(url) = release.installer_url() {
+                    let _ = el_proxy_upd.send_event(AppEvent::UpdateAvailable {
+                        version: release.tag_name.clone(),
+                        url: url.to_owned(),
+                    });
+                }
+            }
+            Ok(None) => info!("No update available"),
+            Err(e) => warn!("Update check: {e:#}"),
+        })
+    {
+        warn!("Updater thread spawn: {e:#}");
+    }
+
     // ── App state ─────────────────────────────────────────────────────────
-    let mut island_state = IslandUiState::default();
-    island_state.dark_mode = true;
+    let mut island_state = IslandUiState {
+        dark_mode: true,
+        ..IslandUiState::default()
+    };
     let mut settings_state = SettingsState::new(cfg.lock().clone());
+    // Run HID diagnosis once at startup (non-blocking — fast enumeration only).
+    settings_state.hid_diag = modules::peripheral::diagnosis::scan_all();
 
-    let mut visible = false;
-    let mut hide_timer: Option<Instant> = None;
-    let mut notify_timer: Option<Instant> = None;
+    // Three springs: width/height expand the pill shape, alpha fades it in/out.
+    let mut spring_width = Spring::with_config(SpringConfig::EXPAND);
+    let mut spring_height = Spring::with_config(SpringConfig::EXPAND);
+    let mut spring_alpha = Spring::with_config(SpringConfig::REVEAL);
+    // Respect the user's "Show animations" accessibility setting.
+    let reduce_motion = !system_animations_enabled();
+
+    let mut phase = IslandPhase::Idle;
     let start_time = Instant::now();
-
-    let mut expand_t: f32 = 0.0;
-    let mut show_alpha: f32 = 0.0;
+    let mut last_frame_time = Instant::now();
     let mut initial_render_done = false;
+    let mut last_capture = Instant::now();
+    let mut island_screen_pos: (i32, i32) = (0, 0);
+    // Demo cycling state.
+    let mut demo_step: usize = 0;
+    let mut demo_step_at = Instant::now() + Duration::from_millis(800);
+
+    // ── Demo mode: pre-populate module state ─────────────────────────────
+    if demo_mode {
+        info!("Demo mode active — cycling states");
+        island_state.media = Some(modules::media::MediaState {
+            title: "Blinding Lights".into(),
+            artist: "The Weeknd".into(),
+            play_state: modules::media::PlayState::Playing,
+            is_playing: true,
+            position_s: 42.0,
+            duration_s: 200.0,
+            thumbnail: None,
+        });
+        island_state.volume = Some(modules::volume::VolumeState {
+            level: 0.65,
+            muted: false,
+            device_name: String::new(),
+        });
+        island_state.mic = Some(modules::microphone::MicState { muted: false });
+        island_state.battery = Some(modules::battery::BatteryState {
+            present: true,
+            percent: 72,
+            charging: false,
+        });
+        island_state.reduce_motion = reduce_motion;
+        // Demo starts hidden; demo_step_at fires to begin the cycle.
+    }
 
     // ── Main event loop ───────────────────────────────────────────────────
     event_loop.run(move |event, elwt| {
-
         match event {
             // ── Custom user events ─────────────────────────────────────────
             Event::UserEvent(AppEvent::HoverEntered) => {
-                hide_timer = None;
-                notify_timer = None;
-                if !visible {
-                    visible = true;
-                    win.set_visible(true);
-                    unsafe { set_clickthrough(hwnd, false); }
-                    win.request_redraw();
+                spring_width.retarget(SpringConfig::EXPAND);
+                spring_height.retarget(SpringConfig::EXPAND);
+                spring_alpha.retarget(SpringConfig::REVEAL);
+                phase = IslandPhase::Hovered;
+                win.set_visible(true);
+                unsafe {
+                    set_clickthrough(hwnd, false);
                 }
+                win.request_redraw();
             }
             Event::UserEvent(AppEvent::HoverLeft) => {
-                let delay = cfg.lock().timing.hide_delay_ms;
-                hide_timer = Some(Instant::now() + Duration::from_millis(delay));
+                // The low-level hook fires HoverLeft when the cursor leaves the
+                // narrow activation strip. That is too aggressive when the pill is
+                // expanded — the cursor is still over the pill body. The polled
+                // persistence-rect check in AboutToWait is the authoritative gate;
+                // we only retarget springs here, not set click-through.
+                if matches!(phase, IslandPhase::Hovered) {
+                    spring_width.retarget(SpringConfig::COLLAPSE);
+                    spring_height.retarget(SpringConfig::COLLAPSE);
+                }
             }
             Event::UserEvent(AppEvent::ModuleEvent(ref ev)) => {
                 match ev {
-                    ModuleEvent::Media(s)      => island_state.media = Some(s.clone()),
-                    ModuleEvent::Volume(s)     => island_state.volume = Some(s.clone()),
+                    ModuleEvent::Media(s) => island_state.media = Some(s.clone()),
+                    ModuleEvent::MediaCleared => island_state.media = None,
+                    ModuleEvent::Volume(s) => island_state.volume = Some(s.clone()),
                     ModuleEvent::Microphone(s) => island_state.mic = Some(s.clone()),
+                    ModuleEvent::Peripheral(devs) => {
+                        island_state.peripherals = devs.clone();
+                        settings_state.peripherals = devs.clone();
+                    }
+                    ModuleEvent::Battery(s) => island_state.battery = Some(s.clone()),
+                    ModuleEvent::Stats(s) => island_state.stats = Some(s.clone()),
+                    ModuleEvent::Timer(s) => island_state.timer = Some(s.clone()),
+                    ModuleEvent::Clipboard(s) => island_state.clipboard = Some(s.clone()),
+                    ModuleEvent::Brightness(s) => island_state.brightness = Some(s.clone()),
+                    ModuleEvent::Calendar(s) => island_state.calendar = Some(s.clone()),
+                    ModuleEvent::Color(s) => island_state.color = Some(s.clone()),
+                    ModuleEvent::Dnd(s) => island_state.dnd = Some(s.clone()),
+                    ModuleEvent::Launcher(s) => island_state.launcher = Some(s.clone()),
                     ModuleEvent::ShowBriefly { ms } => {
-                        let show_ms = *ms;
-                        if !visible {
-                            visible = true;
-                            win.set_visible(true);
-                            unsafe { set_clickthrough(hwnd, false); }
-                            win.request_redraw();
+                        let show_ms = if *ms > 0 {
+                            *ms
+                        } else {
+                            cfg.lock().timing.notification_show_ms
+                        };
+                        phase = IslandPhase::Notify {
+                            until: Instant::now() + Duration::from_millis(show_ms),
+                        };
+                        win.set_visible(true);
+                        unsafe {
+                            set_clickthrough(hwnd, true);
                         }
-                        let dur = if show_ms > 0 { show_ms } else { cfg.lock().timing.notification_show_ms };
-                        notify_timer = Some(Instant::now() + Duration::from_millis(dur));
-                        hide_timer = None;
                     }
                 }
                 win.request_redraw();
             }
             Event::UserEvent(AppEvent::ShowBriefly { ms }) => {
-                if !visible {
-                    visible = true;
-                    win.set_visible(true);
-                    unsafe { set_clickthrough(hwnd, false); }
-                    win.request_redraw();
+                let dur = if ms > 0 {
+                    ms
+                } else {
+                    cfg.lock().timing.notification_show_ms
+                };
+                phase = IslandPhase::Notify {
+                    until: Instant::now() + Duration::from_millis(dur),
+                };
+                win.set_visible(true);
+                unsafe {
+                    set_clickthrough(hwnd, true);
                 }
-                let dur = if ms > 0 { ms } else { cfg.lock().timing.notification_show_ms };
-                notify_timer = Some(Instant::now() + Duration::from_millis(dur));
-                hide_timer = None;
+                win.request_redraw();
+            }
+            Event::UserEvent(AppEvent::ToggleVisible) => {
+                match &phase {
+                    IslandPhase::Idle => {
+                        phase = IslandPhase::Hovered;
+                        win.set_visible(true);
+                        unsafe {
+                            set_clickthrough(hwnd, false);
+                        }
+                    }
+                    _ => {
+                        phase = IslandPhase::Idle;
+                        win.set_visible(false);
+                    }
+                }
+                win.request_redraw();
+            }
+            Event::UserEvent(AppEvent::OpenSettings) => {
+                settings_state.open = true;
+                phase = IslandPhase::Hovered;
+                win.set_visible(true);
+                unsafe {
+                    set_clickthrough(hwnd, false);
+                }
+                win.request_redraw();
+            }
+            Event::UserEvent(AppEvent::CheckUpdate) => {
+                let el_proxy_upd = el_proxy.clone();
+                if let Err(e) = std::thread::Builder::new()
+                    .name("isla-update-manual".into())
+                    .spawn(move || match updater::check_for_update() {
+                        Ok(Some(release)) => {
+                            if let Some(url) = release.installer_url() {
+                                let _ = el_proxy_upd.send_event(AppEvent::UpdateAvailable {
+                                    version: release.tag_name.clone(),
+                                    url: url.to_owned(),
+                                });
+                            }
+                        }
+                        Ok(None) => info!("Already on latest version"),
+                        Err(e) => warn!("Update check: {e:#}"),
+                    })
+                {
+                    warn!("Manual update check spawn: {e:#}");
+                }
+            }
+            Event::UserEvent(AppEvent::UpdateAvailable { version, url }) => {
+                info!("Update available: {version} — downloading from {url}");
+                let url = url.clone();
+                std::thread::Builder::new()
+                    .name("isla-update-dl".into())
+                    .spawn(move || {
+                        if let Err(e) = updater::download_and_launch(&url) {
+                            warn!("Update download: {e:#}");
+                        }
+                    })
+                    .ok();
             }
             Event::UserEvent(AppEvent::ConfigChanged) => {
                 let new_cfg = config::load();
+                let was_high = matches!(cfg.lock().glass_level, GlassLevel::High);
                 *cfg.lock() = new_cfg.clone();
                 settings_state.cfg = new_cfg;
-                unsafe { reposition_overlay(hwnd, &cfg.lock()); }
+                let now_high = matches!(cfg.lock().glass_level, GlassLevel::High);
+                if was_high && !now_high {
+                    renderer.lock().clear_capture();
+                }
+                unsafe {
+                    reposition_overlay(hwnd, &cfg.lock());
+                }
                 win.request_redraw();
             }
             Event::UserEvent(AppEvent::Quit) => {
                 hook_stop.store(true, Ordering::Relaxed);
+                for m in &mut modules {
+                    m.stop();
+                }
                 elwt.exit();
             }
 
             // ── Window events ───────────────────────────────────────────────
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
                 hook_stop.store(true, Ordering::Relaxed);
+                for m in &mut modules {
+                    m.stop();
+                }
                 elwt.exit();
             }
-            Event::WindowEvent { event: WindowEvent::Resized(PhysicalSize { width, height }), .. } => {
+            Event::WindowEvent {
+                event: WindowEvent::Resized(PhysicalSize { width, height }),
+                ..
+            } => {
                 renderer.lock().resize(width, height);
             }
-            // winit 0.29: RedrawRequested is a WindowEvent
-            Event::WindowEvent { event: WindowEvent::RedrawRequested, .. } => {
+            Event::WindowEvent {
+                event: WindowEvent::RedrawRequested,
+                ..
+            } => {
                 initial_render_done = true;
-                if !visible && show_alpha < 0.01 { return; }
+                if matches!(phase, IslandPhase::Idle) && spring_alpha.is_settled(0.0) {
+                    return;
+                }
 
                 let raw_input = egui_state.take_egui_input(&win);
                 let full_output = egui_ctx.run(raw_input, |ctx| {
@@ -288,26 +485,60 @@ fn run() -> Result<()> {
 
                 egui_state.handle_platform_output(&win, full_output.platform_output.clone());
 
+                // ── High glass capture ─────────────────────────────────────────
+                if matches!(cfg.lock().glass_level, GlassLevel::High) {
+                    let fps_limit = cfg.lock().capture_fps_limit.max(1);
+                    let frame_budget = Duration::from_millis(1000 / fps_limit as u64);
+                    if last_capture.elapsed() >= frame_budget {
+                        last_capture = Instant::now();
+                        let win_size = win.inner_size();
+                        let (cx, cy) = island_screen_pos;
+                        if let Some(rgba) =
+                            capture::capture_region(cx, cy, win_size.width, win_size.height)
+                        {
+                            let blur = capture::box_blur(&rgba, win_size.width, win_size.height);
+                            renderer.lock().upload_capture(
+                                &rgba,
+                                &blur,
+                                win_size.width,
+                                win_size.height,
+                            );
+                        }
+                    }
+                }
+
                 let elapsed = start_time.elapsed().as_secs_f32();
                 let size = win.inner_size();
-                let island_w = size.width as f32;
-                let island_h = size.height as f32;
+                let canvas_w_phys = size.width as f32;
+                let canvas_h_phys = size.height as f32;
+
+                // Normalised island rect for the glass shader (UV space, y=0 at top).
+                let scale = canvas_w_phys / CANVAS_W;
+                let ix = island_state.pill_x / CANVAS_W;
+                let iy = TOP_MARGIN / CANVAS_H;
+                let iw = island_state.pill_w / CANVAS_W;
+                let ih = island_state.pill_h / CANVAS_H;
+
+                // Corner radius in island-height units (0.5 = semicircle = full pill).
+                let compact_r = 0.5_f32;
+                let expanded_r = crate::theme::EXPANDED_RADIUS / island_state.pill_h.max(1.0);
+                let corner_radius =
+                    compact_r + (expanded_r - compact_r) * spring_height.x.clamp(0.0, 1.0);
+
+                let island_aspect = island_state.pill_w / island_state.pill_h.max(1.0);
+                let _ = scale; // used implicitly via pill_x/pill_w
 
                 let uniforms = GlassUniforms {
-                    island_rect: [0.0, 0.0, 1.0, 1.0],
-                    corner_radius: 0.5,
+                    island_rect: [ix, iy, iw, ih],
+                    corner_radius,
                     blur_strength: 12.0,
                     refraction_mag: 0.015,
                     _pad0: 0.0,
-                    cursor_pos: get_cursor_pos_normalised(hwnd, island_w, island_h),
+                    cursor_pos: get_cursor_pos_normalised(hwnd, canvas_w_phys, canvas_h_phys),
                     _pad1: [0.0, 0.0],
-                    tint_color: if island_state.dark_mode {
-                        [0.05, 0.05, 0.08, 0.72]
-                    } else {
-                        [0.95, 0.95, 0.98, 0.65]
-                    },
-                    dark_mode: if island_state.dark_mode { 1.0 } else { 0.0 },
-                    expand_t,
+                    tint_color: [0.0, 0.0, 0.0, 0.0], // unused; black base in shader
+                    dark_mode: 1.0,
+                    island_aspect,
                     time: elapsed,
                     glass_level: glass_level_to_u32(&cfg.lock().glass_level),
                 };
@@ -328,14 +559,22 @@ fn run() -> Result<()> {
                     pixels_per_point: ppp,
                 };
                 {
-                    let mut tmp_enc = rend.device.create_command_encoder(
-                        &wgpu::CommandEncoderDescriptor { label: Some("egui-upload") }
+                    let mut tmp_enc =
+                        rend.device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("egui-upload"),
+                            });
+                    egui_renderer.update_buffers(
+                        &rend.device,
+                        &rend.queue,
+                        &mut tmp_enc,
+                        &prims,
+                        &screen_desc,
                     );
-                    egui_renderer.update_buffers(&rend.device, &rend.queue, &mut tmp_enc, &prims, &screen_desc);
                     rend.queue.submit(std::iter::once(tmp_enc.finish()));
                 }
 
-                if let Err(e) = rend.render_frame(&uniforms, None, None, |enc, view| {
+                if let Err(e) = rend.render_frame(&uniforms, |enc, view| {
                     let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("egui-pass"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -363,60 +602,192 @@ fn run() -> Result<()> {
             Event::AboutToWait => {
                 let now = Instant::now();
 
-                // ── Cursor polling (primary hover detection) ───────────────
-                // WH_MOUSE_LL can be suppressed by security software/sandbox;
-                // polling GetCursorPos every frame is negligible overhead and
-                // always reliable.
-                let in_zone = hover::cursor_in_zone(&zone);
-                if in_zone {
-                    if !visible {
-                        info!("HoverEntered — showing island (polled)");
-                        visible = true;
+                // Track island screen position for High glass capture.
+                {
+                    use windows::Win32::{
+                        Foundation::RECT, UI::WindowsAndMessaging::GetWindowRect,
+                    };
+                    let mut wr = RECT::default();
+                    if unsafe { GetWindowRect(hwnd, &mut wr) }.is_ok() {
+                        island_screen_pos = (wr.left, wr.top);
+                    }
+                }
+
+                // ── Cursor polling ─────────────────────────────────────────
+                if !demo_mode {
+                    let in_open_zone = hover::cursor_in_zone(&zone);
+
+                    // When visible, the cursor must leave the larger pill + margin rect
+                    // (not just the narrow activation strip) before hiding begins.
+                    // This is the hysteresis: open zone is small, stay-open zone is big.
+                    let persist_rect = PersistenceRect::from_pill(&PillGeometry {
+                        win_x: island_screen_pos.0,
+                        win_y: island_screen_pos.1,
+                        pill_x: island_state.pill_x,
+                        pill_y: crate::theme::TOP_MARGIN,
+                        pill_w: island_state.pill_w,
+                        pill_h: island_state.pill_h,
+                        dpi: zone.dpi,
+                        margin_lp: 16.0,
+                    });
+                    let mut cursor_pt = windows::Win32::Foundation::POINT::default();
+                    // SAFETY: GetCursorPos never fails with a valid pointer.
+                    unsafe {
+                        let _ =
+                            windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor_pt);
+                    }
+                    let in_persist = persist_rect.contains_point(cursor_pt);
+
+                    if in_open_zone && !matches!(phase, IslandPhase::Hovered) {
+                        info!("HoverEntered — showing island");
+                        phase = IslandPhase::Hovered;
                         win.set_visible(true);
-                        unsafe { set_clickthrough(hwnd, false); }
+                        unsafe {
+                            set_clickthrough(hwnd, false);
+                        }
                         win.request_redraw();
-                    }
-                    hide_timer = None; // keep visible while cursor is in zone
-                } else if visible && hide_timer.is_none() && notify_timer.is_none() {
-                    let delay = cfg.lock().timing.hide_delay_ms;
-                    hide_timer = Some(now + Duration::from_millis(delay));
-                }
-
-                if let Some(t) = hide_timer {
-                    if now >= t && notify_timer.is_none() {
-                        hide_timer = None;
-                        visible = false;
-                        win.set_visible(false);
-                        unsafe { set_clickthrough(hwnd, true); }
-                    }
-                }
-                if let Some(t) = notify_timer {
-                    if now >= t {
-                        notify_timer = None;
+                    } else if !in_persist
+                        && !cursor_button_down()
+                        && matches!(phase, IslandPhase::Hovered)
+                    {
+                        // Cursor left the pill + margin; start the hide countdown.
                         let delay = cfg.lock().timing.hide_delay_ms;
-                        hide_timer = Some(now + Duration::from_millis(delay));
+                        phase = IslandPhase::Hiding {
+                            until: now + Duration::from_millis(delay),
+                        };
+                        // Keep click-through OFF while still animating collapse so the
+                        // user can re-hover before it finishes hiding.
                     }
                 }
 
-                let dt = 0.016_f32;
-                let target = if visible { 1.0_f32 } else { 0.0 };
-                expand_t  += (target - expand_t)  * (1.0 - (-12.0 * dt).exp());
-                show_alpha += (target - show_alpha) * (1.0 - (-10.0 * dt).exp());
+                // ── State machine transitions ──────────────────────────────
+                match &phase.clone() {
+                    IslandPhase::Hiding { until } if now >= *until => {
+                        phase = IslandPhase::Idle;
+                    }
+                    IslandPhase::Notify { until } if now >= *until => {
+                        let delay = cfg.lock().timing.hide_delay_ms;
+                        phase = IslandPhase::Hiding {
+                            until: now + Duration::from_millis(delay),
+                        };
+                    }
+                    _ => {}
+                }
 
-                island_state.expand_t = expand_t;
+                // ── Demo step cycling ─────────────────────────────────────
+                if demo_mode && now >= demo_step_at {
+                    let (next, ms): (usize, u64) = match demo_step {
+                        0 => {
+                            // compact pill appears
+                            win.set_visible(true);
+                            unsafe {
+                                set_clickthrough(hwnd, false);
+                            }
+                            spring_width.retarget(SpringConfig::EXPAND);
+                            spring_alpha.retarget(SpringConfig::REVEAL);
+                            (1, 2000)
+                        }
+                        1 => {
+                            // expand to full
+                            spring_height.retarget(SpringConfig::EXPAND);
+                            (2, 2800)
+                        }
+                        2 => {
+                            // collapse back to compact
+                            spring_width.retarget(SpringConfig::COLLAPSE);
+                            spring_height.retarget(SpringConfig::COLLAPSE);
+                            (3, 2000)
+                        }
+                        3 => {
+                            // brief notification pulse
+                            (4, 2000)
+                        }
+                        _ => {
+                            // fade out and loop
+                            spring_alpha.retarget(SpringConfig::REVEAL);
+                            (0, 1500)
+                        }
+                    };
+                    demo_step = next;
+                    demo_step_at = now + Duration::from_millis(ms);
+                }
 
-                if !initial_render_done || visible || show_alpha > 0.01 {
+                // ── Spring targets from phase (or demo override) ───────────
+                let (width_target, height_target, alpha_target) = if demo_mode {
+                    match demo_step {
+                        1 => (1.0_f32, 0.0_f32, 1.0_f32), // compact visible
+                        2 => (1.0, 1.0, 1.0),             // expanded
+                        3 => (1.0, 0.0, 1.0),             // back to compact
+                        4 => (0.3, 0.0, 1.0),             // notification
+                        _ => (0.0, 0.0, 0.0),             // hidden
+                    }
+                } else {
+                    let vis = if phase.is_visible() { 1.0_f32 } else { 0.0 };
+                    let expand = matches!(phase, IslandPhase::Hovered);
+                    // Height spring only targets expand once width is sufficiently open.
+                    let ht = if expand && spring_width.x > 0.3 {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    (vis, ht, vis)
+                };
+
+                // ── Spring integration (real dt, capped at 50 ms) ─────────
+                let dt = last_frame_time.elapsed().as_secs_f32().min(0.05);
+                last_frame_time = now;
+
+                if reduce_motion {
+                    spring_width.snap(width_target);
+                    spring_height.snap(height_target);
+                    spring_alpha.snap(alpha_target);
+                } else {
+                    spring_width.step(width_target, dt);
+                    spring_height.step(height_target, dt);
+                    spring_alpha.step(alpha_target, dt);
+                }
+
+                // ── Compute pill dimensions ────────────────────────────────
+                let pill_w = (COMPACT_MIN_WIDTH
+                    + (EXPANDED_WIDTH - COMPACT_MIN_WIDTH) * spring_width.x.clamp(0.0, 1.5))
+                .max(COMPACT_MIN_WIDTH);
+                let pill_h = (COMPACT_HEIGHT
+                    + (EXPANDED_HEIGHT - COMPACT_HEIGHT) * spring_height.x.clamp(0.0, 1.5))
+                .max(COMPACT_HEIGHT);
+                let pill_x = (CANVAS_W - pill_w) * 0.5;
+                let content_alpha = (spring_height.x - 0.4).clamp(0.0, 0.6) / 0.6;
+
+                island_state.width_t = spring_width.x;
+                island_state.height_t = spring_height.x;
+                island_state.alpha_t = spring_alpha.x.clamp(0.0, 1.0);
+                island_state.content_alpha = content_alpha;
+                island_state.expand_t = spring_height.x;
+                island_state.pill_w = pill_w;
+                island_state.pill_h = pill_h;
+                island_state.pill_x = pill_x;
+                island_state.reduce_motion = reduce_motion;
+
+                // Once fully hidden, make window click-through and invisible.
+                if matches!(phase, IslandPhase::Idle)
+                    && spring_alpha.is_settled(0.0)
+                    && (!demo_mode || demo_step == 0)
+                {
+                    win.set_visible(false);
+                    unsafe {
+                        set_clickthrough(hwnd, true);
+                    }
+                }
+
+                let animating = !spring_width.is_settled(width_target)
+                    || !spring_height.is_settled(height_target)
+                    || !spring_alpha.is_settled(alpha_target);
+
+                if !initial_render_done || phase.is_visible() || animating || demo_mode {
                     win.request_redraw();
                     elwt.set_control_flow(ControlFlow::Poll);
                 } else {
-                    // Island fully hidden — wake every 8 ms to poll cursor (~125 Hz).
-                    // UserEvents (HoverEntered, etc.) interrupt WaitUntil early.
                     let next = now + Duration::from_millis(8);
-                    let wake = [hide_timer, notify_timer]
-                        .iter()
-                        .filter_map(|t| *t)
-                        .fold(next, |acc, t| acc.min(t));
-                    elwt.set_control_flow(ControlFlow::WaitUntil(wake));
+                    elwt.set_control_flow(ControlFlow::WaitUntil(next));
                 }
             }
 
@@ -435,7 +806,9 @@ fn handle_actions(
     for action in actions {
         match action {
             IslandAction::MediaPlayPause => {
-                if let Err(e) = modules::media::send_command(modules::media::MediaCommand::PlayPause) {
+                if let Err(e) =
+                    modules::media::send_command(modules::media::MediaCommand::PlayPause)
+                {
                     warn!("Media play/pause: {e:#}");
                 }
             }
@@ -466,6 +839,25 @@ fn handle_actions(
                     warn!("Toggle mic: {e:#}");
                 }
             }
+            IslandAction::SetBrightness(lvl) => {
+                if let Err(e) = modules::brightness::set_brightness(lvl) {
+                    warn!("Set brightness: {e:#}");
+                }
+            }
+            IslandAction::TimerStart { secs, label } => {
+                modules::timer::start_timer(secs, label);
+            }
+            IslandAction::TimerStop => {
+                modules::timer::stop_timer();
+            }
+            IslandAction::ToggleDnd => {
+                modules::dnd::open_focus_assist_settings();
+            }
+            IslandAction::LaunchApp(path) => {
+                if let Err(e) = modules::launcher::launch(&path) {
+                    warn!("Launch app: {e:#}");
+                }
+            }
             IslandAction::OpenSettings => {
                 settings.open = true;
             }
@@ -473,7 +865,6 @@ fn handle_actions(
     }
 }
 
-/// Extract the Win32 HWND from the window's raw handle.
 fn hwnd_from_window(win: &winit::window::Window) -> HWND {
     match win.raw_window_handle() {
         RawWindowHandle::Win32(h) => HWND(h.hwnd as isize),
@@ -484,8 +875,7 @@ fn hwnd_from_window(win: &winit::window::Window) -> HWND {
 fn get_cursor_pos_normalised(hwnd: HWND, w: f32, h: f32) -> [f32; 2] {
     use windows::Win32::{
         Foundation::{POINT, RECT},
-        UI::WindowsAndMessaging::GetCursorPos,
-        UI::WindowsAndMessaging::GetWindowRect,
+        UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect},
     };
     let mut pt = POINT { x: 0, y: 0 };
     let mut wr = RECT::default();
@@ -505,8 +895,90 @@ fn get_cursor_pos_normalised(hwnd: HWND, w: f32, h: f32) -> [f32; 2] {
 fn glass_level_to_u32(level: &GlassLevel) -> u32 {
     match level {
         GlassLevel::Performance => 0,
-        GlassLevel::Basic       => 1,
-        GlassLevel::High        => 2,
+        GlassLevel::Basic => 1,
+        GlassLevel::High => 2,
+    }
+}
+
+fn setup_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+
+    // Try Segoe UI Variable (Win11) then Segoe UI (Win10) for body text.
+    let segoe_paths = [
+        r"C:\Windows\Fonts\SegUIVar.ttf",
+        r"C:\Windows\Fonts\segoeui.ttf",
+    ];
+    for path in &segoe_paths {
+        if let Ok(data) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("segoe".to_owned(), egui::FontData::from_owned(data));
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                fonts
+                    .families
+                    .entry(family)
+                    .or_default()
+                    .insert(0, "segoe".to_owned());
+            }
+            break;
+        }
+    }
+
+    // Add Segoe MDL2 Assets as proportional fallback for icon codepoints.
+    // Private-Use-Area chars (U+E7xx–U+E9xx) not in Segoe UI will fall through to MDL2.
+    let mdl2_paths = [
+        r"C:\Windows\Fonts\segmdl2.ttf",
+        r"C:\Windows\Fonts\SegoeIcons.ttf",
+    ];
+    for path in &mdl2_paths {
+        if let Ok(data) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("mdl2".to_owned(), egui::FontData::from_owned(data));
+            fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .push("mdl2".to_owned());
+            break;
+        }
+    }
+
+    ctx.set_fonts(fonts);
+}
+
+fn system_animations_enabled() -> bool {
+    use windows::Win32::{
+        Foundation::BOOL,
+        UI::WindowsAndMessaging::{SystemParametersInfoW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS},
+    };
+    // SPI_GETCLIENTAREAANIMATION = 0x1042
+    let mut enabled = BOOL(1);
+    let ok = unsafe {
+        SystemParametersInfoW(
+            windows::Win32::UI::WindowsAndMessaging::SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut enabled as *mut _ as *mut std::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .is_ok();
+    !ok || enabled.as_bool()
+}
+
+/// Returns true if any primary mouse button is currently held.
+/// Used to prevent hiding the island while the user is dragging a slider.
+fn cursor_button_down() -> bool {
+    // SAFETY: GetKeyState is always safe with a valid virtual-key code.
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+        };
+        let lb = GetKeyState(VK_LBUTTON.0 as i32);
+        let rb = GetKeyState(VK_RBUTTON.0 as i32);
+        let mb = GetKeyState(VK_MBUTTON.0 as i32);
+        // High bit set = key is pressed.
+        (lb | rb | mb) & (u16::MAX as i16 ^ i16::MAX) != 0
     }
 }
 
@@ -516,18 +988,26 @@ fn set_autostart(enable: bool) -> Result<()> {
     let val_name = windows::core::w!("Isla");
     let mut hkey = HKEY::default();
     unsafe {
-        // WIN32_ERROR(0) = ERROR_SUCCESS
         let err = RegOpenKeyExW(HKEY_CURRENT_USER, key_path, 0, KEY_SET_VALUE, &mut hkey);
-        if err.0 != 0 { anyhow::bail!("RegOpenKeyExW: {err:?}"); }
+        if err.0 != 0 {
+            anyhow::bail!("RegOpenKeyExW: {err:?}");
+        }
         if enable {
             let exe = std::env::current_exe()?;
-            let path: Vec<u16> = exe.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+            let path: Vec<u16> = exe
+                .to_string_lossy()
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
             let err2 = RegSetValueExW(hkey, val_name, 0, REG_SZ, Some(bytemuck::cast_slice(&path)));
-            if err2.0 != 0 { RegCloseKey(hkey); anyhow::bail!("RegSetValueExW: {err2:?}"); }
+            if err2.0 != 0 {
+                let _ = RegCloseKey(hkey);
+                anyhow::bail!("RegSetValueExW: {err2:?}");
+            }
         } else {
             let _ = RegDeleteValueW(hkey, val_name);
         }
-        RegCloseKey(hkey);
+        let _ = RegCloseKey(hkey);
     }
     info!("Autostart {}", if enable { "enabled" } else { "disabled" });
     Ok(())

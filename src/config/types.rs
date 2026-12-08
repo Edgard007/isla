@@ -1,14 +1,12 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GlassLevel {
     High,
+    #[default]
     Basic,
     Performance,
-}
-impl Default for GlassLevel {
-    fn default() -> Self { Self::Basic }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -19,7 +17,12 @@ pub struct ActivationZone {
     pub height: u32,
 }
 impl Default for ActivationZone {
-    fn default() -> Self { Self { width: 300, height: 6 } }
+    fn default() -> Self {
+        Self {
+            width: 300,
+            height: 6,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,7 +39,7 @@ pub struct TimingConfig {
 impl Default for TimingConfig {
     fn default() -> Self {
         Self {
-            hide_delay_ms: 400,
+            hide_delay_ms: 700,
             notification_show_ms: 2000,
             show_anim_ms: 180,
             hide_anim_ms: 220,
@@ -58,7 +61,8 @@ pub struct ModulesConfig {
     pub screen_capture: bool,
     pub launcher: bool,
     pub do_not_disturb: bool,
-    pub native_osd_hide: bool,  // experimental
+    pub native_osd_hide: bool,
+    pub peripherals: bool,
     // optional / off by default
     pub calendar: bool,
     pub color_picker: bool,
@@ -75,11 +79,12 @@ impl ModulesConfig {
             clipboard: true,
             battery: true,
             system: true,
-            file_tray: true,
-            screen_capture: true,
+            file_tray: false,
+            screen_capture: false,
             launcher: true,
             do_not_disturb: true,
             native_osd_hide: false,
+            peripherals: true,
             calendar: false,
             color_picker: false,
             keyboard_indicator: false,

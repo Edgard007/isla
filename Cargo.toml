@@ -1,6 +1,6 @@
 [package]
 name = "isla"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.75"
 description = "Dynamic Island for Windows 10/11"
@@ -45,6 +45,8 @@ parking_lot      = "0.12"
 crossbeam-channel = "0.5"
 notify           = "6"
 image            = { version = "0.24", default-features = false, features = ["png", "jpeg"] }
+hidapi           = "2.6"
+ureq             = { version = "2", features = ["json"] }
 raw-window-handle = "0.5"
 pollster = "0.3"
 
@@ -100,6 +102,13 @@ features = [
     # Device properties (friendly name)
     "Win32_Devices_Properties",
     "Win32_UI_Shell_PropertiesSystem",
+    # Monitor brightness (DDC/CI)
+    "Win32_Devices_Display",
+    # System info (CPU, RAM)
+    "Win32_System_SystemInformation",
+    # Network stats (GetIfTable2)
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
     # Security attributes
     "Win32_Security",
     # Storage streams (thumbnail)

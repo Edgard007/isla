@@ -27,8 +27,8 @@ fn try_load() -> Result<IslandConfig> {
         save(&cfg)?;
         return Ok(cfg);
     }
-    let raw = std::fs::read_to_string(&path)
-        .with_context(|| format!("reading {}", path.display()))?;
+    let raw =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     toml::from_str(&raw).with_context(|| "parsing config.toml")
 }
 
