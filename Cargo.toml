@@ -106,6 +106,9 @@ features = [
     "Win32_Devices_Display",
     # System info (CPU, RAM)
     "Win32_System_SystemInformation",
+    # Network stats (GetIfTable2)
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
     # Security attributes
     "Win32_Security",
     # Storage streams (thumbnail)

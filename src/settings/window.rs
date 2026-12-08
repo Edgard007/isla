@@ -561,6 +561,20 @@ fn section_modules(ui: &mut Ui, cfg: &mut IslandConfig, t: &Tokens, changed: &mu
             unavail_reason: None,
         },
         ModToggle {
+            label: "File tray",
+            caption: Some("Quick access to recently used files"),
+            val: &mut m.file_tray,
+            available: false,
+            unavail_reason: Some("Not yet implemented"),
+        },
+        ModToggle {
+            label: "Screen capture",
+            caption: Some("Screenshot and region-capture shortcut"),
+            val: &mut m.screen_capture,
+            available: false,
+            unavail_reason: Some("Not yet implemented"),
+        },
+        ModToggle {
             label: "Native OSD hide (experimental)",
             caption: Some("Suppress Windows volume/brightness overlay"),
             val: &mut m.native_osd_hide,

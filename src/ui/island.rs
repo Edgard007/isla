@@ -343,6 +343,11 @@ fn render_expanded(
             || state.clipboard.is_some()
             || state.calendar.is_some()
             || state.dnd.is_some()
+            || state.color.is_some()
+            || state
+                .launcher
+                .as_ref()
+                .is_some_and(|l| !l.entries.is_empty())
             || !state.peripherals.is_empty();
 
         if has_extras {
@@ -631,11 +636,34 @@ fn section_extras(
         if let Some(stats) = &state.stats {
             ui.label(
                 RichText::new(format!(
-                    "CPU {:.0}  RAM {:.0}%",
-                    stats.cpu_pct, stats.mem_pct
+                    "CPU {:.0}%  RAM {:.0}%  v{:.0} ^{:.0}K",
+                    stats.cpu_pct, stats.mem_pct, stats.net_rx_kbps, stats.net_tx_kbps,
                 ))
                 .font(FontId::new(t.font_caption, FontFamily::Proportional))
                 .color(apply_alpha(t.text_tertiary, a)),
+            );
+            ui.add_space(t.sp2);
+        }
+
+        // Clipboard
+        if let Some(clip) = &state.clipboard {
+            if !clip.text.is_empty() {
+                let snippet = truncate(&clip.text, 20);
+                ui.label(
+                    RichText::new(format!("\u{E8C8} {snippet}"))
+                        .font(FontId::new(t.font_caption, FontFamily::Proportional))
+                        .color(apply_alpha(t.text_tertiary, a)),
+                );
+                ui.add_space(t.sp2);
+            }
+        }
+
+        // Color picker
+        if let Some(color) = &state.color {
+            ui.label(
+                RichText::new(color.hex())
+                    .font(FontId::new(t.font_caption, FontFamily::Monospace))
+                    .color(apply_alpha(Color32::from_rgb(color.r, color.g, color.b), a)),
             );
             ui.add_space(t.sp2);
         }
@@ -671,6 +699,28 @@ fn section_extras(
                         .color(apply_alpha(t.text_tertiary, a)),
                 );
                 ui.add_space(t.sp2);
+            }
+        }
+
+        // Launcher: recent app chips (up to 3)
+        if let Some(launcher) = &state.launcher {
+            for entry in launcher.entries.iter().take(3) {
+                let label = truncate(&entry.name, 12);
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(label)
+                                .font(FontId::new(t.font_caption, FontFamily::Proportional))
+                                .color(apply_alpha(t.text_secondary, a)),
+                        )
+                        .small()
+                        .frame(false),
+                    )
+                    .clicked()
+                {
+                    actions.push(IslandAction::LaunchApp(entry.path.clone()));
+                }
+                ui.add_space(t.sp1);
             }
         }
 
