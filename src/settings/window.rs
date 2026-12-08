@@ -47,10 +47,10 @@ pub fn render_settings(ctx: &Context, state: &mut SettingsState) -> bool {
                 render_sidebar(ui, &mut state.section, &mut state.open);
 
                 // ── Content ───────────────────────────────────────────────────
-                ui.vertical(|ui| {
-                    ui.set_min_size(Vec2::new(WIN_W - SIDEBAR_W, WIN_H));
-                    render_content(ui, state, &mut changed);
-                });
+                // Call render_content directly in the horizontal layout so the
+                // ScrollArea sees the remaining available rect without an extra
+                // vertical wrapper that may mis-report available size.
+                render_content(ui, state, &mut changed);
             });
         });
 
@@ -194,48 +194,43 @@ fn render_sidebar(ui: &mut Ui, section: &mut SettingsSection, open: &mut bool) {
 fn render_content(ui: &mut Ui, state: &mut SettingsState, changed: &mut bool) {
     let t = Tokens::dark();
 
-    // Thin vertical divider at the left edge of the content column.
-    let top = ui.cursor().min;
-    ui.painter().line_segment(
-        [top, Pos2::new(top.x, top.y + WIN_H)],
+    // Thin divider at the left edge of the content column.
+    let left_x = ui.cursor().min.x;
+    let win_top = ui.cursor().min.y;
+    ui.painter().vline(
+        left_x,
+        win_top..=(win_top + WIN_H),
         Stroke::new(1.0_f32, Color32::from_white_alpha(12)),
     );
 
-    // Horizontal padding via Frame so the ScrollArea clip rect stays correct.
-    Frame::none()
-        .inner_margin(Margin::symmetric(20.0, 0.0))
+    // ScrollArea placed directly in the horizontal layout — no extra wrapper so
+    // it correctly inherits the remaining available rect (WIN_W-SIDEBAR_W × WIN_H).
+    egui::ScrollArea::vertical()
+        .id_source("settings-scroll")
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .id_source("settings-scroll")
-                .max_height(WIN_H - 2.0)
-                .show(ui, |ui| {
-                    ui.add_space(20.0);
+            ui.add_space(20.0);
 
-                    match state.section {
-                        SettingsSection::General => section_general(
-                            ui,
-                            &mut state.cfg,
-                            &t,
-                            changed,
-                            &mut state.quit_requested,
-                        ),
-                        SettingsSection::Appearance => {
-                            section_appearance(ui, &mut state.cfg, &t, changed)
-                        }
-                        SettingsSection::Modules => {
-                            section_modules(ui, &mut state.cfg, &t, changed)
-                        }
-                        SettingsSection::Peripherals => {
-                            section_peripherals(ui, &state.peripherals, &state.hid_diag, &t)
-                        }
-                        SettingsSection::Advanced => {
-                            section_advanced(ui, &mut state.cfg, &t, changed)
-                        }
-                        SettingsSection::About => section_about(ui, &t),
-                    }
+            match state.section {
+                SettingsSection::General => section_general(
+                    ui,
+                    &mut state.cfg,
+                    &t,
+                    changed,
+                    &mut state.quit_requested,
+                ),
+                SettingsSection::Appearance => {
+                    section_appearance(ui, &mut state.cfg, &t, changed)
+                }
+                SettingsSection::Modules => section_modules(ui, &mut state.cfg, &t, changed),
+                SettingsSection::Peripherals => {
+                    section_peripherals(ui, &state.peripherals, &state.hid_diag, &t)
+                }
+                SettingsSection::Advanced => section_advanced(ui, &mut state.cfg, &t, changed),
+                SettingsSection::About => section_about(ui, &t),
+            }
 
-                    ui.add_space(20.0);
-                });
+            ui.add_space(20.0);
         });
 }
 
