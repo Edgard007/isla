@@ -178,7 +178,9 @@ fn render_content(ui: &mut Ui, state: &mut SettingsState, changed: &mut bool) {
                 ui.add_space(20.0);
 
                 match state.section {
-                    SettingsSection::General => section_general(ui, &mut state.cfg, &t, changed),
+                    SettingsSection::General => {
+                        section_general(ui, &mut state.cfg, &t, changed, &mut state.quit_requested)
+                    }
                     SettingsSection::Appearance => {
                         section_appearance(ui, &mut state.cfg, &t, changed)
                     }
@@ -285,7 +287,13 @@ fn toggle(ui: &mut Ui, id: impl std::hash::Hash, value: &mut bool) -> bool {
     false
 }
 
-fn section_general(ui: &mut Ui, cfg: &mut IslandConfig, t: &Tokens, changed: &mut bool) {
+fn section_general(
+    ui: &mut Ui,
+    cfg: &mut IslandConfig,
+    t: &Tokens,
+    changed: &mut bool,
+    quit_requested: &mut bool,
+) {
     section_title(ui, "General", t);
 
     card(ui, t, |ui| {
@@ -323,6 +331,65 @@ fn section_general(ui: &mut Ui, cfg: &mut IslandConfig, t: &Tokens, changed: &mu
             t,
         );
     });
+
+    ui.add_space(t.sp3);
+
+    // Quit with confirmation dialog
+    card(ui, t, |ui| {
+        card_row(ui, "Exit Isla", t, |ui| {
+            let btn =
+                egui::Button::new(RichText::new("Quit Isla").color(Color32::from_rgb(255, 80, 80)))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(200, 60, 60)))
+                    .rounding(Rounding::same(6.0));
+            if ui.add(btn).clicked() {
+                ui.ctx()
+                    .memory_mut(|m| m.open_popup(ui.id().with("quit_confirm")));
+            }
+        });
+        card_row_caption(
+            ui,
+            "Removes Isla from memory. The tray icon will disappear.",
+            t,
+        );
+    });
+
+    // Confirmation popup
+    let popup_id = ui.id().with("quit_confirm");
+    if ui.ctx().memory(|m| m.is_popup_open(popup_id)) {
+        egui::Area::new(ui.id().with("quit_popup"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ui.ctx(), |ui| {
+                Frame::popup(ui.style())
+                    .fill(Color32::from_rgba_premultiplied(24, 24, 28, 250))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(30)))
+                    .rounding(Rounding::same(12.0))
+                    .inner_margin(Margin::symmetric(20.0, 16.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(260.0);
+                        ui.label(
+                            RichText::new("Are you sure you want to quit Isla?")
+                                .color(Color32::from_white_alpha(220)),
+                        );
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                ui.ctx().memory_mut(|m| m.close_popup());
+                            }
+                            ui.add_space(8.0);
+                            let btn = egui::Button::new(
+                                RichText::new("Quit").color(Color32::from_rgb(255, 80, 80)),
+                            )
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(200, 60, 60)))
+                            .rounding(Rounding::same(6.0));
+                            if ui.add(btn).clicked() {
+                                ui.ctx().memory_mut(|m| m.close_popup());
+                                *quit_requested = true;
+                            }
+                        });
+                    });
+            });
+    }
 
     if ui.ctx().memory(|m| m.has_focus(ui.id())) {
         *changed = true;
