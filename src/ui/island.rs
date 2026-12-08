@@ -76,6 +76,10 @@ pub struct IslandUiState {
     // Thumbnail texture managed inside render_island to avoid cross-thread issues.
     pub thumbnail_handle: Option<egui::TextureHandle>,
     pub thumbnail_title: String,
+
+    /// True while the user has manually opened the expanded media player via click.
+    /// Height spring only targets 1.0 when this is set; resets on cursor leave.
+    pub manual_expand: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -93,6 +97,7 @@ pub enum IslandAction {
     ToggleDnd,
     LaunchApp(String),
     OpenSettings,
+    ToggleExpand,
 }
 
 /// Entry point called each frame from the egui CentralPanel.
@@ -186,7 +191,7 @@ fn render_compact_left(
     ui: &mut Ui,
     state: &IslandUiState,
     t: &DesignTokens,
-    _actions: &mut Vec<IslandAction>,
+    actions: &mut Vec<IslandAction>,
     alpha: u8,
 ) {
     if let Some(media) = &state.media {
@@ -196,16 +201,25 @@ fn render_compact_left(
         } else {
             t.text_tertiary
         };
-        waveform_bars(ui, media.is_playing, bar_color, alpha, 4);
+        // Clicking the waveform bars or track title opens the media player.
+        if waveform_bars(ui, media.is_playing, bar_color, alpha, 4) {
+            actions.push(IslandAction::ToggleExpand);
+        }
         ui.add_space(t.sp1);
 
-        // Track title — single line, truncated
+        // Track title — single line, truncated; also clickable to expand.
         let title = truncate(&media.title, 18);
-        ui.label(
-            RichText::new(&title)
-                .font(FontId::new(t.font_body, FontFamily::Proportional))
-                .color(apply_alpha(t.text_primary, alpha)),
+        let title_resp = ui.add(
+            egui::Label::new(
+                RichText::new(&title)
+                    .font(FontId::new(t.font_body, FontFamily::Proportional))
+                    .color(apply_alpha(t.text_primary, alpha)),
+            )
+            .sense(Sense::click()),
         );
+        if title_resp.clicked() {
+            actions.push(IslandAction::ToggleExpand);
+        }
     } else if let Some(timer) = &state.timer {
         if timer.running {
             let mins = timer.remaining_secs / 60;
@@ -388,8 +402,8 @@ fn section_media(
 ) {
     let enter_a = fade_in(state.height_t, 0.55, 0.85, alpha);
 
-    ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
-        // Album art or placeholder
+    // ── Art + text row (vertically centred relative to each other) ────────
+    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
         let art_size = Vec2::splat(48.0);
         let (art_rect, _) = ui.allocate_exact_size(art_size, Sense::hover());
 
@@ -399,7 +413,6 @@ fn section_media(
                 ui.painter()
                     .image(tex.id(), art_rect, uv, Color32::from_white_alpha(enter_a));
             } else {
-                // Coloured placeholder
                 let col =
                     Color32::from_rgba_unmultiplied(30, 30, 40, (enter_a as u16 * 200 / 255) as u8);
                 ui.painter().rect_filled(art_rect, Rounding::same(8.0), col);
@@ -416,62 +429,36 @@ fn section_media(
 
         ui.add_space(t.sp3);
 
-        // Title / artist column
+        // Title and "App · Artist" subtitle only — keeps the column ≤ 48 px tall.
         ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
             if let Some(media) = &state.media {
-                // Source app name (e.g. "Spotify", "Chrome")
-                if !media.app_name.is_empty() {
-                    ui.label(
-                        RichText::new(&media.app_name)
-                            .font(FontId::new(t.font_caption, FontFamily::Proportional))
-                            .color(apply_alpha(
-                                t.text_tertiary,
-                                stagger(state.height_t, 0, enter_a),
-                            )),
-                    );
-                }
                 let title = truncate(&media.title, 28);
-                let artist = truncate(&media.artist, 24);
+                // Merge app name and artist so the column stays compact.
+                let subtitle = match (media.app_name.is_empty(), media.artist.is_empty()) {
+                    (false, false) => format!(
+                        "{} \u{00B7} {}",
+                        truncate(&media.app_name, 10),
+                        truncate(&media.artist, 18)
+                    ),
+                    (false, true) => truncate(&media.app_name, 22),
+                    _ => truncate(&media.artist, 24),
+                };
                 ui.label(
                     RichText::new(&title)
                         .font(FontId::new(t.font_title, FontFamily::Proportional))
                         .color(apply_alpha(
                             t.text_primary,
-                            stagger(state.height_t, 1, enter_a),
+                            stagger(state.height_t, 0, enter_a),
                         )),
                 );
                 ui.label(
-                    RichText::new(&artist)
+                    RichText::new(&subtitle)
                         .font(FontId::new(t.font_body, FontFamily::Proportional))
                         .color(apply_alpha(
                             t.text_secondary,
-                            stagger(state.height_t, 2, enter_a),
+                            stagger(state.height_t, 1, enter_a),
                         )),
                 );
-
-                // Position / duration
-                if media.duration_s > 0.0 {
-                    let pos_s = media.position_s as u32;
-                    let dur_s = media.duration_s as u32;
-                    ui.label(
-                        RichText::new(format!(
-                            "{}:{:02} / {}:{:02}",
-                            pos_s / 60,
-                            pos_s % 60,
-                            dur_s / 60,
-                            dur_s % 60
-                        ))
-                        .font(FontId::new(t.font_caption, FontFamily::Monospace))
-                        .color(apply_alpha(
-                            t.text_tertiary,
-                            stagger(state.height_t, 3, enter_a),
-                        )),
-                    );
-
-                    // Progress bar
-                    let t_frac = (media.position_s / media.duration_s).clamp(0.0, 1.0) as f32;
-                    progress_bar(ui, t_frac, t.color_accent, enter_a);
-                }
             } else {
                 ui.label(
                     RichText::new("No media playing")
@@ -482,10 +469,24 @@ fn section_media(
         });
     });
 
-    // Playback controls row (centered)
+    // ── Progress bar (full-width, below the art+text row) ─────────────────
+    if let Some(media) = &state.media {
+        if media.duration_s > 0.0 {
+            ui.add_space(t.sp2);
+            let t_frac = (media.position_s / media.duration_s).clamp(0.0, 1.0) as f32;
+            progress_bar(
+                ui,
+                t_frac,
+                t.color_accent,
+                stagger(state.height_t, 2, enter_a),
+            );
+        }
+    }
+
+    // ── Playback controls row (centered) ──────────────────────────────────
     ui.add_space(t.sp2);
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-        let ctrl_a = stagger(state.height_t, 4, enter_a);
+        let ctrl_a = stagger(state.height_t, 3, enter_a);
         let avail = ui.available_width();
         let btn_w = 36.0;
         let total_btns = btn_w * 3.0 + t.sp3 * 2.0;
@@ -562,7 +563,7 @@ fn section_volume_mic(
 
             // Animated waveform bars showing volume level
             let bars_a = if vol.muted { a / 2 } else { a };
-            waveform_bars(ui, !vol.muted, t.color_accent, bars_a, 5);
+            let _ = waveform_bars(ui, !vol.muted, t.color_accent, bars_a, 5);
             ui.add_space(t.sp2);
 
             ui.label(
@@ -822,7 +823,7 @@ fn icon_btn_sized(
     color: Color32,
     btn_w: f32,
 ) -> Response {
-    let btn_size = Vec2::new(btn_w, (size + 10.0).max(28.0));
+    let btn_size = Vec2::new(btn_w, (size + 6.0).max(20.0));
     let (rect, resp) = ui.allocate_exact_size(btn_size, Sense::click());
 
     if ui.is_rect_visible(rect) {
@@ -857,17 +858,17 @@ fn icon_btn_sized(
     resp
 }
 
-fn waveform_bars(ui: &mut Ui, playing: bool, color: Color32, alpha: u8, n: usize) {
+fn waveform_bars(ui: &mut Ui, playing: bool, color: Color32, alpha: u8, n: usize) -> bool {
     const BAR_W: f32 = 2.5;
     const BAR_GAP: f32 = 1.5;
     const MAX_H: f32 = 14.0;
 
     let col = apply_alpha(color, alpha);
     let total_w = n as f32 * BAR_W + (n as f32 - 1.0) * BAR_GAP;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, MAX_H), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(total_w, MAX_H), Sense::click());
 
     if !ui.is_rect_visible(rect) {
-        return;
+        return resp.clicked();
     }
 
     let time = ui.ctx().input(|i| i.time);
@@ -894,6 +895,8 @@ fn waveform_bars(ui: &mut Ui, playing: bool, color: Color32, alpha: u8, n: usize
     if playing {
         ui.ctx().request_repaint();
     }
+
+    resp.clicked()
 }
 
 fn progress_bar(ui: &mut Ui, t: f32, color: Color32, alpha: u8) {

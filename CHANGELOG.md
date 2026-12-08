@@ -9,9 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `MediaState::app_name`: source application name read from `SourceAppUserModelId` and
-  parsed into a short display label (e.g. "Spotify", "Chrome"); shown above the track title
-  in the expanded media section.
+  parsed into a short display label (e.g. "Spotify", "Chrome"); shown as "App · Artist"
+  in the expanded media section subtitle row.
 - Volume percentage label next to the volume icon in the compact pill view.
+- Click-to-expand media player: clicking the waveform bars or track title in the compact
+  pill opens the expanded media player; clicking again collapses it. The island no longer
+  auto-expands on hover, so mute and settings buttons are always reachable from compact.
+
+### Changed
+- `EXPANDED_HEIGHT` increased from 180 to 200 px and `CANVAS_H` from 200 to 220 px so
+  all three expanded sections (media, volume/mic, extras) fit without overlap.
+- Icon button height reduced from 28 px to 22 px so compact-pill icons stay within the
+  24 px content area and do not overflow the pill boundary.
+- Expanded media section reorganised: title and "App · Artist" in the text column next to
+  album art (both vertically centred); full-width progress bar placed below the art row;
+  position timestamp removed in favour of the visual progress bar.
 
 ### Fixed
 - Expanded island always showed the full media section (album art placeholder + disabled
