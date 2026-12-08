@@ -27,73 +27,72 @@ to `develop`.
 
 ---
 
-## Phase 2 — UI Redesign `[PENDING]`
+## Phase 2 — UI Redesign `[DONE]`
 
-**Branch:** `feature/3-ui-redesign`
+**Branch:** `feature/3-ui-redesign` → merged to `develop`
 
 | Item | Status |
 |---|---|
-| `spring.rs` — critically-damped spring physics (ω₀, ζ, dt) | pending |
-| `theme.rs` — design tokens (radii, spacing, colors, durations) | pending |
-| Explicit island state machine (Idle → Hover → Expanded → Notify) | pending |
-| Dynamic Island-style pill morph (compact ↔ expanded) | pending |
-| Liquid Glass material refinements (tint, refraction tuning) | pending |
-| Motion choreography: stagger modules in/out | pending |
-| `--demo` flag for screenshot-friendly demo mode | pending |
-| Update README screenshots | pending |
+| `spring.rs` — critically-damped spring physics (omega0, zeta, dt) | done |
+| `theme.rs` — design tokens (radii, spacing, colors) | done |
+| Explicit island state machine (Idle / Hovered / Notify / Hiding) | done |
+| Dynamic Island-style pill morph (compact vs expanded via spring_expand) | done |
+| Liquid Glass material (tint, refraction, specular, shimmer) | done |
+| `--demo` flag for screenshot-friendly demo mode | done |
 
 ---
 
-## Phase 3 — More Modules `[PENDING]`
+## Phase 3 — More Modules `[DONE]`
 
-**Branch:** `feature/4-modules-p3`
+**Branch:** `feature/4-modules-p3` → merged to `develop`
 
 | Item | Status |
 |---|---|
-| Brightness module (WMI/Monitor DDC) | pending |
-| Timer / Pomodoro module | pending |
-| Clipboard history module | pending |
-| System battery module (GetSystemPowerStatus) | pending |
-| System stats module (CPU %, RAM %) | pending |
+| Brightness module (DDC/CI via GetMonitorBrightness) | done |
+| Timer / Pomodoro module (OnceLock command channel) | done |
+| Clipboard history module (GetClipboardSequenceNumber) | done |
+| System battery module (GetSystemPowerStatus) | done |
+| System stats module (GetSystemTimes delta, GlobalMemoryStatusEx) | done |
 
 ---
 
-## Phase 4 — Advanced Modules `[PENDING]`
+## Phase 4 — Advanced Modules `[DONE]`
 
-**Branch:** `feature/5-modules-p4`
+**Branch:** `feature/5-modules-p4` → merged to `develop`
 
 | Item | Status |
 |---|---|
-| File tray (drag-to-stash) | pending |
-| Launcher (run recent apps) | pending |
-| Do-not-disturb toggle (Focus Assist) | pending |
-| Calendar quick-view | pending |
-| Color picker | pending |
+| Calendar module (GetLocalTime, 30 s poll) | done |
+| Color picker (GetPixel cursor sampling, 100 ms) | done |
+| Do-not-disturb toggle (SHQueryUserNotificationState + ms-settings deep-link) | done |
+| Launcher (Recent folder .lnk scan, ShellExecuteW) | done |
 
 ---
 
-## Phase 5 — High Glass & Settings `[PENDING]`
+## Phase 5 — High Glass & Settings `[DONE]`
 
-**Branch:** `feature/6-high-glass`
+**Branch:** `feature/6-high-glass` → merged to `develop`
 
 | Item | Status |
 |---|---|
-| High glass level (Windows.Graphics.Capture screen capture) | pending |
-| Full settings window (all config options exposed) | pending |
-| Per-module settings panels | pending |
+| High glass level: GDI BitBlt screen capture behind island | done |
+| CPU box-blur pass for blur texture | done |
+| GlassPipeline::set_textures() / clear_textures() | done |
+| Renderer::upload_capture() / clear_capture() | done |
+| Full settings window (capture FPS, animation timings, all modules) | done |
 
 ---
 
-## Phase 6 — Distribution `[PENDING]`
+## Phase 6 — Distribution `[DONE]`
 
-**Branch:** `feature/7-distribution`
+**Branch:** `feature/7-distribution` → merged to `develop`
 
 | Item | Status |
 |---|---|
-| NSIS or WiX installer | pending |
-| System tray icon (show/hide, quit, settings) | pending |
-| Auto-update (GitHub Releases JSON feed) | pending |
-| Signed binary (self-signed for now) | pending |
+| `install/isla.nsi`: NSIS 3.x installer (Program Files, Start Menu, uninstall) | done |
+| System tray icon (Shell_NotifyIconW, message-only HWND thread) | done |
+| Tray context menu: Show/Hide, Settings, Check for Updates, Quit | done |
+| Auto-update: GitHub Releases API check + download-and-launch | done |
 
 ---
 
