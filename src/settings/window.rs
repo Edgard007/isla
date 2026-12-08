@@ -25,12 +25,13 @@ pub fn render_settings(ctx: &Context, state: &mut SettingsState) -> bool {
     }
 
     let mut changed = false;
-    let mut open = state.open;
 
-    Window::new("Isla")
-        .open(&mut open)
+    // Anchor the window at a fixed position inside the resized overlay canvas so
+    // that it always appears at the same location regardless of previous egui state.
+    Window::new("isla-settings")
         .resizable(false)
         .title_bar(false)
+        .fixed_pos(Pos2::new(30.0, 20.0))
         .min_size([WIN_W, WIN_H])
         .max_size([WIN_W, WIN_H])
         .frame(
@@ -43,7 +44,7 @@ pub fn render_settings(ctx: &Context, state: &mut SettingsState) -> bool {
         .show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 // ── Sidebar ───────────────────────────────────────────────────
-                render_sidebar(ui, &mut state.section);
+                render_sidebar(ui, &mut state.section, &mut state.open);
 
                 // ── Content ───────────────────────────────────────────────────
                 ui.vertical(|ui| {
@@ -53,11 +54,10 @@ pub fn render_settings(ctx: &Context, state: &mut SettingsState) -> bool {
             });
         });
 
-    state.open = open;
     changed
 }
 
-fn render_sidebar(ui: &mut Ui, section: &mut SettingsSection) {
+fn render_sidebar(ui: &mut Ui, section: &mut SettingsSection, open: &mut bool) {
     let sections = [
         (SettingsSection::General, "\u{E713}", "General"),
         (SettingsSection::Appearance, "\u{E706}", "Appearance"),
@@ -151,6 +151,43 @@ fn render_sidebar(ui: &mut Ui, section: &mut SettingsSection) {
         }
 
         item_y += 40.0;
+    }
+
+    // Close button at the bottom of the sidebar.
+    let close_rect = Rect::from_min_size(
+        Pos2::new(resp.rect.min.x + 8.0, resp.rect.max.y - 48.0),
+        Vec2::new(SIDEBAR_W - 16.0, 36.0),
+    );
+    let close_resp = ui.allocate_rect(close_rect, Sense::click());
+    let close_col = if close_resp.hovered() {
+        Color32::from_white_alpha(200)
+    } else {
+        Color32::from_white_alpha(100)
+    };
+    if close_resp.hovered() {
+        painter.rect_filled(
+            close_rect,
+            Rounding::same(8.0),
+            Color32::from_white_alpha(10),
+        );
+    }
+    // "\u{E8BB}" = MDL2 "ChromeClose" icon
+    painter.text(
+        Pos2::new(close_rect.min.x + 10.0, close_rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "\u{E8BB}",
+        FontId::new(12.0, FontFamily::Proportional),
+        close_col,
+    );
+    painter.text(
+        Pos2::new(close_rect.min.x + 30.0, close_rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "Close",
+        FontId::new(13.0, FontFamily::Proportional),
+        close_col,
+    );
+    if close_resp.clicked() {
+        *open = false;
     }
 }
 
