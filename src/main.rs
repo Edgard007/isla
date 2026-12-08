@@ -774,6 +774,8 @@ fn run() -> Result<()> {
                         phase = IslandPhase::Hiding {
                             until: now + Duration::from_millis(delay),
                         };
+                        // Reset manual expand so the next hover starts compact.
+                        island_state.manual_expand = false;
                         // Keep click-through OFF while still animating collapse so the
                         // user can re-hover before it finishes hiding.
                     }
@@ -849,8 +851,9 @@ fn run() -> Result<()> {
                 } else {
                     let vis = if phase.is_visible() { 1.0_f32 } else { 0.0 };
                     let expand = matches!(phase, IslandPhase::Hovered);
-                    // Height spring only targets expand once width is sufficiently open.
-                    let ht = if expand && spring_width.x > 0.3 {
+                    // Height spring only targets expand once width is open AND the user
+                    // has explicitly clicked to open the media player.
+                    let ht = if expand && island_state.manual_expand && spring_width.x > 0.3 {
                         1.0
                     } else {
                         0.0
@@ -985,6 +988,9 @@ fn handle_actions(
             }
             IslandAction::OpenSettings => {
                 settings.open = true;
+            }
+            IslandAction::ToggleExpand => {
+                island.manual_expand = !island.manual_expand;
             }
         }
     }

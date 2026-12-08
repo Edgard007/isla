@@ -3,10 +3,10 @@ use egui::Color32;
 pub const TOP_MARGIN: f32 = 8.0;
 pub const COMPACT_HEIGHT: f32 = 36.0;
 pub const COMPACT_MIN_WIDTH: f32 = 140.0;
-pub const EXPANDED_HEIGHT: f32 = 180.0;
+pub const EXPANDED_HEIGHT: f32 = 200.0;
 pub const EXPANDED_WIDTH: f32 = 380.0;
 pub const CANVAS_W: f32 = 400.0;
-pub const CANVAS_H: f32 = 200.0;
+pub const CANVAS_H: f32 = 220.0;
 pub const COMPACT_RADIUS: f32 = COMPACT_HEIGHT / 2.0;
 pub const EXPANDED_RADIUS: f32 = 36.0;
 
