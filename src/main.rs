@@ -666,6 +666,12 @@ fn run() -> Result<()> {
                     win.set_visible(true);
                 }
 
+                // Restore if minimised via SC_MINIMIZE (Win+Down or programmatic).
+                // WS_EX_NOACTIVATE prevents most paths but be defensive.
+                if phase.is_visible() && win.is_minimized() == Some(true) {
+                    win.set_minimized(false);
+                }
+
                 // Track island screen position for High glass capture.
                 {
                     use windows::Win32::{
