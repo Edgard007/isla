@@ -23,6 +23,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 100% CPU usage when island was hidden: replaced unconditional ControlFlow::Poll with
   ControlFlow::WaitUntil(now + 8ms) when fully hidden
 
+## [Phase 5 — High Glass + Full Settings] (unreleased)
+
+### Added
+- `capture/mod.rs`: GDI-based screen capture (`capture_region` via BitBlt/GetDIBits,
+  BGRA → RGBA conversion) + CPU-side 3x3 box blur (`box_blur`)
+- High glass level now captures the screen behind the island at the configured FPS limit
+  and uploads bg + blur textures to the wgpu pipeline each frame
+- `GlassPipeline::set_textures()` / `clear_textures()`: rebuild bind group with real
+  captured textures or fallback; `draw()` simplified (no longer takes optional views)
+- `Renderer::upload_capture()` / `clear_capture()`: upload RGBA8 frame pair and tear down
+- Settings window: Capture FPS limit slider (1-60), Show/Hide animation timing sliders
+
 ## [Phase 4 — Advanced Modules] (unreleased)
 
 ### Added

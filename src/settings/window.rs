@@ -51,6 +51,23 @@ fn render_inner(ui: &mut Ui, cfg: &mut IslandConfig) -> bool {
 
     ui.add_space(4.0);
 
+    ui.horizontal(|ui| {
+        ui.label("Capture FPS limit");
+        if ui
+            .add(Slider::new(&mut cfg.capture_fps_limit, 1..=60))
+            .changed()
+        {
+            changed = true;
+        }
+    });
+    ui.label(
+        RichText::new("Only used when Glass level = High")
+            .color(Color32::GRAY)
+            .small(),
+    );
+
+    ui.add_space(4.0);
+
     // ── Monitor ──────────────────────────────────────────────────────────────
     section(ui, "Display");
     ui.horizontal(|ui| {
@@ -102,6 +119,24 @@ fn render_inner(ui: &mut Ui, cfg: &mut IslandConfig) -> bool {
                 &mut cfg.timing.notification_show_ms,
                 500..=5000,
             ))
+            .changed()
+        {
+            changed = true;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Show animation (ms)");
+        if ui
+            .add(Slider::new(&mut cfg.timing.show_anim_ms, 50..=600))
+            .changed()
+        {
+            changed = true;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Hide animation (ms)");
+        if ui
+            .add(Slider::new(&mut cfg.timing.hide_anim_ms, 50..=600))
             .changed()
         {
             changed = true;

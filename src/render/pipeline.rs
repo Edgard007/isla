@@ -48,10 +48,9 @@ pub struct GlassPipeline {
     bind_group: BindGroup,
     // Kept alive so the bind group stays valid; never accessed directly.
     _fallback_tex: Texture,
-    _fallback_view: TextureView,
-    _fallback_smp: Sampler,
-    // Kept alive so set_textures can rebuild the bind group if needed in future.
-    _bind_group_layout: BindGroupLayout,
+    fallback_view: TextureView,
+    fallback_smp: Sampler,
+    bind_group_layout: BindGroupLayout,
 }
 
 impl GlassPipeline {
@@ -191,10 +190,10 @@ impl GlassPipeline {
             pipeline,
             uniform_buf,
             bind_group,
-            _bind_group_layout: bgl,
+            bind_group_layout: bgl,
             _fallback_tex: fallback_tex,
-            _fallback_view: fallback_view,
-            _fallback_smp: fallback_smp,
+            fallback_view,
+            fallback_smp,
         })
     }
 
@@ -202,12 +201,32 @@ impl GlassPipeline {
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(u));
     }
 
-    pub fn draw<'a>(
-        &'a self,
-        rp: &mut RenderPass<'a>,
-        _bg_view: Option<&TextureView>,
-        _blur_view: Option<&TextureView>,
-    ) {
+    /// Rebuild the bind group with actual captured textures.
+    /// Call this once per frame before draw() when bg/blur are available.
+    pub fn set_textures(&mut self, device: &Device, bg: &TextureView, blur: &TextureView) {
+        self.bind_group = Self::make_bind_group(
+            device,
+            &self.bind_group_layout,
+            &self.uniform_buf,
+            bg,
+            blur,
+            &self.fallback_smp,
+        );
+    }
+
+    /// Reset bind group back to fallback textures (e.g. when not High level).
+    pub fn clear_textures(&mut self, device: &Device) {
+        self.bind_group = Self::make_bind_group(
+            device,
+            &self.bind_group_layout,
+            &self.uniform_buf,
+            &self.fallback_view,
+            &self.fallback_view,
+            &self.fallback_smp,
+        );
+    }
+
+    pub fn draw<'a>(&'a self, rp: &mut RenderPass<'a>) {
         rp.set_pipeline(&self.pipeline);
         rp.set_bind_group(0, &self.bind_group, &[]);
         rp.draw(0..3, 0..1);
