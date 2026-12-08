@@ -47,7 +47,10 @@ use crate::{
         TOP_MARGIN,
     },
     ui::{IslandAction, IslandUiState},
-    window::{reposition_overlay, set_clickthrough, ActivationRect, PersistenceRect, PillGeometry},
+    window::{
+        apply_overlay_styles, reposition_overlay, set_clickthrough, ActivationRect,
+        PersistenceRect, PillGeometry,
+    },
 };
 
 /// Custom winit events for cross-thread signalling.
@@ -87,7 +90,11 @@ impl IslandPhase {
 
 fn main() {
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::from_default_env().add_directive("isla=info".parse().unwrap()))
+        .with_env_filter(
+            EnvFilter::builder()
+                .with_default_directive("isla=info".parse().unwrap())
+                .from_env_lossy(),
+        )
         .init();
 
     // Log panics via tracing before the process unwinds, so the error appears
@@ -310,7 +317,12 @@ fn run() -> Result<()> {
                 spring_alpha.retarget(SpringConfig::REVEAL);
                 phase = IslandPhase::Hovered;
                 win.set_visible(true);
+                // SAFETY: hwnd is a valid overlay window handle.
                 unsafe {
+                    // Winit resets GWL_EXSTYLE on every set_visible call; re-assert our styles.
+                    if let Err(e) = apply_overlay_styles(hwnd) {
+                        warn!("overlay styles: {e:#}");
+                    }
                     set_clickthrough(hwnd, false);
                 }
                 win.request_redraw();
@@ -340,7 +352,11 @@ fn run() -> Result<()> {
                                 until: Instant::now() + Duration::from_millis(ms),
                             };
                             win.set_visible(true);
+                            // SAFETY: hwnd is a valid overlay window handle.
                             unsafe {
+                                if let Err(e) = apply_overlay_styles(hwnd) {
+                                    warn!("overlay styles: {e:#}");
+                                }
                                 set_clickthrough(hwnd, true);
                             }
                         }
@@ -373,7 +389,11 @@ fn run() -> Result<()> {
                             until: Instant::now() + Duration::from_millis(show_ms),
                         };
                         win.set_visible(true);
+                        // SAFETY: hwnd is a valid overlay window handle.
                         unsafe {
+                            if let Err(e) = apply_overlay_styles(hwnd) {
+                                warn!("overlay styles: {e:#}");
+                            }
                             set_clickthrough(hwnd, true);
                         }
                     }
@@ -391,7 +411,11 @@ fn run() -> Result<()> {
                     until: Instant::now() + Duration::from_millis(dur),
                 };
                 win.set_visible(true);
+                // SAFETY: hwnd is a valid overlay window handle.
                 unsafe {
+                    if let Err(e) = apply_overlay_styles(hwnd) {
+                        warn!("overlay styles: {e:#}");
+                    }
                     set_clickthrough(hwnd, true);
                 }
                 win.request_redraw();
@@ -402,7 +426,11 @@ fn run() -> Result<()> {
                         debug!("phase: Idle -> Hovered (ToggleVisible)");
                         phase = IslandPhase::Hovered;
                         win.set_visible(true);
+                        // SAFETY: hwnd is a valid overlay window handle.
                         unsafe {
+                            if let Err(e) = apply_overlay_styles(hwnd) {
+                                warn!("overlay styles: {e:#}");
+                            }
                             set_clickthrough(hwnd, false);
                         }
                     }
@@ -429,7 +457,11 @@ fn run() -> Result<()> {
                 settings_state.open = true;
                 phase = IslandPhase::Hovered;
                 win.set_visible(true);
+                // SAFETY: hwnd is a valid overlay window handle.
                 unsafe {
+                    if let Err(e) = apply_overlay_styles(hwnd) {
+                        warn!("overlay styles: {e:#}");
+                    }
                     set_clickthrough(hwnd, false);
                 }
                 win.request_redraw();
@@ -668,6 +700,12 @@ fn run() -> Result<()> {
                 // is_visible() returns Option<bool>; treat None (unsupported platform) as visible.
                 if phase.is_visible() && win.is_visible() == Some(false) {
                     win.set_visible(true);
+                    // SAFETY: hwnd is a valid overlay window handle.
+                    unsafe {
+                        if let Err(e) = apply_overlay_styles(hwnd) {
+                            warn!("overlay styles: {e:#}");
+                        }
+                    }
                 }
 
                 // Restore if minimised via SC_MINIMIZE (Win+Down or programmatic).
@@ -717,7 +755,11 @@ fn run() -> Result<()> {
                         debug!("phase: {:?} -> Hovered (cursor in zone)", phase);
                         phase = IslandPhase::Hovered;
                         win.set_visible(true);
+                        // SAFETY: hwnd is a valid overlay window handle.
                         unsafe {
+                            if let Err(e) = apply_overlay_styles(hwnd) {
+                                warn!("overlay styles: {e:#}");
+                            }
                             set_clickthrough(hwnd, false);
                         }
                         win.request_redraw();
@@ -758,7 +800,11 @@ fn run() -> Result<()> {
                         0 => {
                             // compact pill appears
                             win.set_visible(true);
+                            // SAFETY: hwnd is a valid overlay window handle.
                             unsafe {
+                                if let Err(e) = apply_overlay_styles(hwnd) {
+                                    warn!("overlay styles: {e:#}");
+                                }
                                 set_clickthrough(hwnd, false);
                             }
                             spring_width.retarget(SpringConfig::EXPAND);

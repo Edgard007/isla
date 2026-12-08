@@ -54,6 +54,8 @@ fn hwnd_of(win: &Window) -> HWND {
 /// SAFETY: hwnd must be a valid, live window handle.
 pub unsafe fn apply_overlay_styles(hwnd: HWND) -> Result<()> {
     let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    // WS_EX_TOPMOST cannot be changed via SetWindowLongW (Windows restriction);
+    // it is set below via SetWindowPos. Keep the flag here for documentation only.
     let new_ex = (ex
         | WS_EX_TOPMOST.0
         | WS_EX_TOOLWINDOW.0
@@ -66,6 +68,18 @@ pub unsafe fn apply_overlay_styles(hwnd: HWND) -> Result<()> {
     // A layered window added via SetWindowLongW is invisible until this call.
     // Alpha=255 = 100% window opacity; wgpu's premultiplied swap chain provides per-pixel alpha.
     SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
+
+    // WS_EX_TOPMOST must be applied via SetWindowPos, not SetWindowLongW.
+    // SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE preserves geometry and focus.
+    SetWindowPos(
+        hwnd,
+        HWND_TOPMOST,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+    )?;
 
     // WDA_EXCLUDEFROMCAPTURE = 0x11 — exclude from screen capture APIs
     let _ = SetWindowDisplayAffinity(hwnd, WINDOW_DISPLAY_AFFINITY(0x11));

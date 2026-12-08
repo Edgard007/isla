@@ -71,6 +71,7 @@ pub struct ModulesConfig {
     pub launcher: bool,
     pub do_not_disturb: bool,
     pub native_osd_hide: bool,
+    #[serde(default)]
     pub peripherals: bool,
     // optional / off by default
     pub calendar: bool,
