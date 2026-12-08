@@ -62,6 +62,7 @@ pub enum AppEvent {
     OpenSettings,
     CheckUpdate,
     UpdateAvailable { version: String, url: String },
+    PauseIsland,
     Quit,
 }
 
@@ -375,6 +376,15 @@ fn run() -> Result<()> {
                 }
                 win.request_redraw();
             }
+            // Hide island without quitting; resumes when cursor re-enters activation zone.
+            Event::UserEvent(AppEvent::PauseIsland) => {
+                phase = IslandPhase::Idle;
+                win.set_visible(false);
+                unsafe {
+                    set_clickthrough(hwnd, true);
+                }
+                win.request_redraw();
+            }
             Event::UserEvent(AppEvent::OpenSettings) => {
                 settings_state.open = true;
                 phase = IslandPhase::Hovered;
@@ -473,11 +483,18 @@ fn run() -> Result<()> {
                             handle_actions(actions, &mut island_state, &mut settings_state);
                         });
                     if settings_state.open {
+                        let prev_autostart = cfg.lock().autostart;
                         let changed = settings::render_settings(ctx, &mut settings_state);
                         if changed {
+                            let new_autostart = settings_state.cfg.autostart;
                             *cfg.lock() = settings_state.cfg.clone();
                             if let Err(e) = config::save(&cfg.lock()) {
                                 warn!("Save config: {e:#}");
+                            }
+                            if prev_autostart != new_autostart {
+                                if let Err(e) = set_autostart(new_autostart) {
+                                    warn!("Autostart registry update: {e:#}");
+                                }
                             }
                         }
                     }
@@ -601,6 +618,13 @@ fn run() -> Result<()> {
             // ── Poll timers & schedule redraws ─────────────────────────────
             Event::AboutToWait => {
                 let now = Instant::now();
+
+                // Re-show the window if it was hidden externally (e.g. Win+D / "Show desktop").
+                // WS_EX_TOOLWINDOW does not protect against all ShowDesktop implementations.
+                // is_visible() returns Option<bool>; treat None (unsupported platform) as visible.
+                if phase.is_visible() && win.is_visible() == Some(false) {
+                    win.set_visible(true);
+                }
 
                 // Track island screen position for High glass capture.
                 {
