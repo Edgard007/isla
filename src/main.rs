@@ -537,6 +537,10 @@ fn run() -> Result<()> {
                                 }
                             }
                         }
+                        if settings_state.quit_requested {
+                            settings_state.quit_requested = false;
+                            let _ = el_proxy.send_event(AppEvent::Quit);
+                        }
                     }
                 });
 
