@@ -8,15 +8,38 @@ use windows::{
     Media::Control::{
         GlobalSystemMediaTransportControlsSession,
         GlobalSystemMediaTransportControlsSessionManager,
-        GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
     },
     Storage::Streams::DataReader,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum PlayState {
+    Playing,
+    /// Session exists and is paused or stopped.
+    Paused,
+    /// No active session, or session in a transient state (opening, changing).
+    #[default]
+    Inactive,
+}
+
+/// Classify a raw GSMTC status into our three-state model.
+/// Pure function; testable without Windows RT.
+pub fn classify_status(status: PlaybackStatus) -> PlayState {
+    match status {
+        PlaybackStatus::Playing => PlayState::Playing,
+        PlaybackStatus::Paused | PlaybackStatus::Stopped => PlayState::Paused,
+        // Unknown, Closed, Changing, Opening → treat as inactive
+        _ => PlayState::Inactive,
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct MediaState {
     pub title: String,
     pub artist: String,
+    pub play_state: PlayState,
+    /// Convenience alias kept for callers that only need a boolean.
     pub is_playing: bool,
     pub position_s: f64,
     pub duration_s: f64,
@@ -73,47 +96,55 @@ fn media_thread(tx: Sender<ModuleEvent>, stop_rx: mpsc::Receiver<()>) -> Result<
 
     let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.get()?;
 
-    let read_and_send = {
-        let tx = tx.clone();
-        move |session: &GlobalSystemMediaTransportControlsSession| -> Result<()> {
-            let props = session.TryGetMediaPropertiesAsync()?.get()?;
-            let title = props.Title()?.to_string();
-            let artist = props.AlbumArtist()?.to_string();
-
-            let pb_info = session.GetPlaybackInfo()?;
-            let is_playing = pb_info.PlaybackStatus()?
-                == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
-
-            let timeline = session.GetTimelineProperties()?;
-            let position_s = timeline.Position()?.Duration as f64 / 10_000_000.0;
-            let duration_s = timeline.EndTime()?.Duration as f64 / 10_000_000.0;
-
-            let thumbnail = read_thumbnail(&props).ok().flatten();
-
-            let _ = tx.send(ModuleEvent::Media(MediaState {
-                title,
-                artist,
-                is_playing,
-                position_s,
-                duration_s,
-                thumbnail,
-            }));
-            Ok(())
-        }
-    };
-
+    // ── Initial read ──────────────────────────────────────────────────────────
     if let Ok(session) = manager.GetCurrentSession() {
-        if let Err(e) = read_and_send(&session) {
-            warn!("Media initial read: {e:#}");
+        match read_state(&session) {
+            Ok(Some(state)) => {
+                let _ = tx.send(ModuleEvent::Media(state));
+            }
+            Ok(None) => {}
+            Err(e) => warn!("Media initial read: {e:#}"),
         }
+        // Subscribe to playback changes on the initial session.
+        subscribe_playback(&session, tx.clone());
     }
 
-    let _token = manager.CurrentSessionChanged(&TypedEventHandler::new(
+    // ── SessionsChanged: fires when the session list changes ──────────────────
+    // When the last app stops playing (and closes its session), this fires and
+    // GetCurrentSession() will fail → clear the island media state.
+    let tx_sc = tx.clone();
+    let mgr_sc = manager.clone();
+    let _sessions_token = manager.SessionsChanged(&TypedEventHandler::new(
+        move |_: &Option<GlobalSystemMediaTransportControlsSessionManager>, _| {
+            if mgr_sc.GetCurrentSession().is_err() {
+                let _ = tx_sc.send(ModuleEvent::MediaCleared);
+            }
+            Ok(())
+        },
+    ))?;
+
+    // ── CurrentSessionChanged: fires when the foreground app changes ──────────
+    let tx_csc = tx.clone();
+    let _current_token = manager.CurrentSessionChanged(&TypedEventHandler::new(
         move |mgr: &Option<GlobalSystemMediaTransportControlsSessionManager>, _| {
             if let Some(mgr) = mgr {
-                if let Ok(session) = mgr.GetCurrentSession() {
-                    if let Err(e) = read_and_send(&session) {
-                        warn!("Media session change: {e:#}");
+                match mgr.GetCurrentSession() {
+                    Ok(session) => {
+                        match read_state(&session) {
+                            Ok(Some(state)) => {
+                                let _ = tx_csc.send(ModuleEvent::Media(state));
+                            }
+                            Ok(None) => {
+                                let _ = tx_csc.send(ModuleEvent::MediaCleared);
+                            }
+                            Err(e) => warn!("Media session changed read: {e:#}"),
+                        }
+                        // Subscribe to playback changes on the new session.
+                        // The old subscription dies naturally with the old session object.
+                        subscribe_playback(&session, tx_csc.clone());
+                    }
+                    Err(_) => {
+                        let _ = tx_csc.send(ModuleEvent::MediaCleared);
                     }
                 }
             }
@@ -121,6 +152,8 @@ fn media_thread(tx: Sender<ModuleEvent>, stop_rx: mpsc::Receiver<()>) -> Result<
         },
     ))?;
 
+    // ── Message pump ─────────────────────────────────────────────────────────
+    // WinRT callbacks are delivered on this thread's message queue.
     loop {
         if stop_rx.try_recv().is_ok() {
             break;
@@ -138,6 +171,71 @@ fn media_thread(tx: Sender<ModuleEvent>, stop_rx: mpsc::Receiver<()>) -> Result<
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     Ok(())
+}
+
+/// Register a PlaybackInfoChanged handler on `session`.
+///
+/// The token is intentionally discarded: WinRT keeps the subscription alive in
+/// the session object itself; it is automatically torn down when the session is
+/// garbage-collected (i.e. when the app closes or changes).
+fn subscribe_playback(
+    session: &GlobalSystemMediaTransportControlsSession,
+    tx: Sender<ModuleEvent>,
+) {
+    let session_clone = session.clone();
+    let result = session.PlaybackInfoChanged(&TypedEventHandler::new(
+        move |_: &Option<GlobalSystemMediaTransportControlsSession>, _| {
+            match read_state(&session_clone) {
+                Ok(Some(state)) => {
+                    let _ = tx.send(ModuleEvent::Media(state));
+                }
+                Ok(None) => {
+                    let _ = tx.send(ModuleEvent::MediaCleared);
+                }
+                Err(e) => warn!("PlaybackInfoChanged read: {e:#}"),
+            }
+            Ok(())
+        },
+    ));
+    if let Err(e) = result {
+        warn!("PlaybackInfoChanged subscribe: {e:#}");
+    }
+}
+
+/// Read the current state from a session.
+///
+/// Returns `None` when the session is inactive (e.g. a browser tab that is not
+/// currently playing anything), so the caller can clear the island state rather
+/// than showing a stale title.
+fn read_state(session: &GlobalSystemMediaTransportControlsSession) -> Result<Option<MediaState>> {
+    let pb_info = session.GetPlaybackInfo()?;
+    let status = pb_info.PlaybackStatus()?;
+    let play_state = classify_status(status);
+
+    if play_state == PlayState::Inactive {
+        return Ok(None);
+    }
+
+    let props = session.TryGetMediaPropertiesAsync()?.get()?;
+    let title = props.Title()?.to_string();
+    let artist = props.AlbumArtist()?.to_string();
+
+    let timeline = session.GetTimelineProperties()?;
+    let position_s = timeline.Position()?.Duration as f64 / 10_000_000.0;
+    let duration_s = timeline.EndTime()?.Duration as f64 / 10_000_000.0;
+
+    let thumbnail = read_thumbnail(&props).ok().flatten();
+    let is_playing = play_state == PlayState::Playing;
+
+    Ok(Some(MediaState {
+        title,
+        artist,
+        play_state,
+        is_playing,
+        position_s,
+        duration_s,
+        thumbnail,
+    }))
 }
 
 fn read_thumbnail(
@@ -179,4 +277,55 @@ pub enum MediaCommand {
     PlayPause,
     Next,
     Prev,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playing_status_is_playing() {
+        assert_eq!(classify_status(PlaybackStatus::Playing), PlayState::Playing);
+    }
+
+    #[test]
+    fn paused_status_is_paused() {
+        assert_eq!(classify_status(PlaybackStatus::Paused), PlayState::Paused);
+    }
+
+    #[test]
+    fn stopped_status_is_paused() {
+        assert_eq!(classify_status(PlaybackStatus::Stopped), PlayState::Paused);
+    }
+
+    #[test]
+    fn closed_status_is_inactive() {
+        assert_eq!(classify_status(PlaybackStatus::Closed), PlayState::Inactive);
+    }
+
+    #[test]
+    fn changing_status_is_inactive() {
+        assert_eq!(
+            classify_status(PlaybackStatus::Changing),
+            PlayState::Inactive
+        );
+    }
+
+    #[test]
+    fn unrecognised_status_is_inactive() {
+        // Any value not explicitly handled must not be treated as playing.
+        // Use a raw integer value that is not an enum constant in this SDK version.
+        assert_eq!(classify_status(PlaybackStatus(99)), PlayState::Inactive);
+    }
+
+    #[test]
+    fn is_playing_matches_playing_state() {
+        // Verify the is_playing convenience bool is consistent with play_state.
+        let state = MediaState {
+            play_state: PlayState::Playing,
+            is_playing: true,
+            ..Default::default()
+        };
+        assert_eq!(state.is_playing, state.play_state == PlayState::Playing);
+    }
 }

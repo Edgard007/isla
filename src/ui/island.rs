@@ -190,8 +190,13 @@ fn render_compact_left(
     alpha: u8,
 ) {
     if let Some(media) = &state.media {
-        // Mini waveform bars (animated while playing)
-        waveform_bars(ui, media.is_playing, t.color_accent, alpha, 4);
+        // Animated while playing; static bars shown while paused.
+        let bar_color = if media.is_playing {
+            t.color_accent
+        } else {
+            t.text_tertiary
+        };
+        waveform_bars(ui, media.is_playing, bar_color, alpha, 4);
         ui.add_space(t.sp1);
 
         // Track title — single line, truncated
