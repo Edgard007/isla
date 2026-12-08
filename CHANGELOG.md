@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `MediaState::app_name`: source application name read from `SourceAppUserModelId` and
+  parsed into a short display label (e.g. "Spotify", "Chrome"); shown above the track title
+  in the expanded media section.
+- Volume percentage label next to the volume icon in the compact pill view.
+
+### Fixed
+- Expanded island always showed the full media section (album art placeholder + disabled
+  controls) even when no audio was playing, making it hard to reach mute and settings.
+  The media section is now rendered only when `media.is_some()`; volume/mic and extras
+  use adjusted stagger slots (0/1 instead of 4/5) so they animate in without delay.
+
 ### Fixed
 - Island invisible on hover: winit resets `GWL_EXSTYLE` on every `set_visible` call, wiping
   `WS_EX_LAYERED`, `WS_EX_TOOLWINDOW`, and `WS_EX_NOACTIVATE`. `apply_overlay_styles` is now

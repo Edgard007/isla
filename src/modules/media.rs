@@ -38,6 +38,8 @@ pub fn classify_status(status: PlaybackStatus) -> PlayState {
 pub struct MediaState {
     pub title: String,
     pub artist: String,
+    /// Human-readable name of the app that owns the session (e.g. "Spotify", "Chrome").
+    pub app_name: String,
     pub play_state: PlayState,
     /// Convenience alias kept for callers that only need a boolean.
     pub is_playing: bool,
@@ -226,16 +228,40 @@ fn read_state(session: &GlobalSystemMediaTransportControlsSession) -> Result<Opt
 
     let thumbnail = read_thumbnail(&props).ok().flatten();
     let is_playing = play_state == PlayState::Playing;
+    let app_name = session
+        .SourceAppUserModelId()
+        .map(|s| parse_app_name(&s.to_string()))
+        .unwrap_or_default();
 
     Ok(Some(MediaState {
         title,
         artist,
+        app_name,
         play_state,
         is_playing,
         position_s,
         duration_s,
         thumbnail,
     }))
+}
+
+/// Extract a short human-readable app name from a Windows App User Model ID.
+///
+/// UWP form: "Publisher.AppName_hash!Component"  → component after '!'
+/// Win32 form: "app.exe" or full path            → stem before ".exe"
+fn parse_app_name(aumid: &str) -> String {
+    let name = if let Some(after_bang) = aumid.split('!').nth(1) {
+        // Take the last dotted segment of the component string.
+        after_bang.rsplit('.').next().unwrap_or(after_bang)
+    } else {
+        let stem = aumid.rsplit(['/', '\\']).next().unwrap_or(aumid);
+        stem.strip_suffix(".exe").unwrap_or(stem)
+    };
+    let mut chars = name.chars();
+    match chars.next() {
+        None => String::new(),
+        Some(first) => first.to_uppercase().to_string() + chars.as_str(),
+    }
 }
 
 fn read_thumbnail(
@@ -316,6 +342,24 @@ mod tests {
         // Any value not explicitly handled must not be treated as playing.
         // Use a raw integer value that is not an enum constant in this SDK version.
         assert_eq!(classify_status(PlaybackStatus(99)), PlayState::Inactive);
+    }
+
+    #[test]
+    fn parse_app_name_win32_exe() {
+        assert_eq!(super::parse_app_name("spotify.exe"), "Spotify");
+        assert_eq!(super::parse_app_name("chrome.exe"), "Chrome");
+    }
+
+    #[test]
+    fn parse_app_name_uwp_with_bang() {
+        assert_eq!(
+            super::parse_app_name("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"),
+            "Spotify"
+        );
+        assert_eq!(
+            super::parse_app_name("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"),
+            "ZuneMusic"
+        );
     }
 
     #[test]

@@ -285,13 +285,24 @@ fn render_compact_right(
             }
         }
 
-        // Volume icon
+        // Volume icon + percentage
         if let Some(vol) = &state.volume {
             let ico = if vol.muted {
                 ICO_VOL_MUTE
             } else {
                 volume_icon(vol.level)
             };
+            // RTL: % is added before icon in code → renders to its right visually.
+            let pct_col = if vol.muted {
+                t.text_tertiary
+            } else {
+                t.text_secondary
+            };
+            ui.label(
+                RichText::new(format!("{:.0}%", vol.level * 100.0))
+                    .font(FontId::new(t.font_caption, FontFamily::Monospace))
+                    .color(apply_alpha(pct_col, alpha)),
+            );
             if icon_btn(
                 ui,
                 "vol",
@@ -311,7 +322,7 @@ fn compact_right_width(state: &IslandUiState, _t: &DesignTokens) -> f32 {
     // Rough estimate of right-side content width to reserve space for the void.
     let mut w = 28.0_f32; // settings icon
     if state.volume.is_some() {
-        w += 28.0;
+        w += 28.0 + 30.0; // icon + % label
     }
     if state.dnd.as_ref().is_some_and(|d| d.active) {
         w += 28.0;
@@ -329,11 +340,22 @@ fn render_expanded(
     ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
         ui.set_min_width(state.pill_w - t.sp4 * 2.0);
 
-        section_media(ui, state, t, actions, alpha);
+        // Media section only appears when something is active; otherwise the
+        // expanded view goes straight to volume/mic and extras so the user can
+        // reach mute and settings without scrolling past a media placeholder.
+        let has_media = state.media.is_some();
+        let vol_slot = if has_media { 4 } else { 0 };
+        let ext_slot = if has_media { 5 } else { 1 };
+
+        if has_media {
+            section_media(ui, state, t, actions, alpha);
+        }
 
         if state.volume.is_some() || state.mic.is_some() {
-            ui.add_space(t.sp2);
-            section_volume_mic(ui, state, t, actions, alpha);
+            if has_media {
+                ui.add_space(t.sp2);
+            }
+            section_volume_mic(ui, state, t, actions, alpha, vol_slot);
         }
 
         let has_extras = state.timer.is_some()
@@ -352,7 +374,7 @@ fn render_expanded(
 
         if has_extras {
             ui.add_space(t.sp2);
-            section_extras(ui, state, t, actions, alpha);
+            section_extras(ui, state, t, actions, alpha, ext_slot);
         }
     });
 }
@@ -397,6 +419,17 @@ fn section_media(
         // Title / artist column
         ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
             if let Some(media) = &state.media {
+                // Source app name (e.g. "Spotify", "Chrome")
+                if !media.app_name.is_empty() {
+                    ui.label(
+                        RichText::new(&media.app_name)
+                            .font(FontId::new(t.font_caption, FontFamily::Proportional))
+                            .color(apply_alpha(
+                                t.text_tertiary,
+                                stagger(state.height_t, 0, enter_a),
+                            )),
+                    );
+                }
                 let title = truncate(&media.title, 28);
                 let artist = truncate(&media.artist, 24);
                 ui.label(
@@ -404,7 +437,7 @@ fn section_media(
                         .font(FontId::new(t.font_title, FontFamily::Proportional))
                         .color(apply_alpha(
                             t.text_primary,
-                            stagger(state.height_t, 0, enter_a),
+                            stagger(state.height_t, 1, enter_a),
                         )),
                 );
                 ui.label(
@@ -412,7 +445,7 @@ fn section_media(
                         .font(FontId::new(t.font_body, FontFamily::Proportional))
                         .color(apply_alpha(
                             t.text_secondary,
-                            stagger(state.height_t, 1, enter_a),
+                            stagger(state.height_t, 2, enter_a),
                         )),
                 );
 
@@ -431,7 +464,7 @@ fn section_media(
                         .font(FontId::new(t.font_caption, FontFamily::Monospace))
                         .color(apply_alpha(
                             t.text_tertiary,
-                            stagger(state.height_t, 2, enter_a),
+                            stagger(state.height_t, 3, enter_a),
                         )),
                     );
 
@@ -452,7 +485,7 @@ fn section_media(
     // Playback controls row (centered)
     ui.add_space(t.sp2);
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-        let ctrl_a = stagger(state.height_t, 3, enter_a);
+        let ctrl_a = stagger(state.height_t, 4, enter_a);
         let avail = ui.available_width();
         let btn_w = 36.0;
         let total_btns = btn_w * 3.0 + t.sp3 * 2.0;
@@ -503,8 +536,9 @@ fn section_volume_mic(
     t: &DesignTokens,
     actions: &mut Vec<IslandAction>,
     alpha: u8,
+    slot: usize,
 ) {
-    let a = stagger(state.height_t, 4, alpha);
+    let a = stagger(state.height_t, slot, alpha);
 
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
         if let Some(vol) = &state.volume {
@@ -568,8 +602,9 @@ fn section_extras(
     t: &DesignTokens,
     actions: &mut Vec<IslandAction>,
     alpha: u8,
+    slot: usize,
 ) {
-    let a = stagger(state.height_t, 5, alpha);
+    let a = stagger(state.height_t, slot, alpha);
 
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
         // Timer
