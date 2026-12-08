@@ -259,6 +259,7 @@ fn run() -> Result<()> {
         island_state.media = Some(modules::media::MediaState {
             title: "Blinding Lights".into(),
             artist: "The Weeknd".into(),
+            play_state: modules::media::PlayState::Playing,
             is_playing: true,
             position_s: 42.0,
             duration_s: 200.0,
@@ -310,6 +311,7 @@ fn run() -> Result<()> {
             Event::UserEvent(AppEvent::ModuleEvent(ref ev)) => {
                 match ev {
                     ModuleEvent::Media(s) => island_state.media = Some(s.clone()),
+                    ModuleEvent::MediaCleared => island_state.media = None,
                     ModuleEvent::Volume(s) => island_state.volume = Some(s.clone()),
                     ModuleEvent::Microphone(s) => island_state.mic = Some(s.clone()),
                     ModuleEvent::Peripheral(devs) => island_state.peripherals = devs.clone(),

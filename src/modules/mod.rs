@@ -20,6 +20,8 @@ use tracing::warn;
 #[derive(Debug, Clone)]
 pub enum ModuleEvent {
     Media(media::MediaState),
+    /// Emitted when the last GSMTC session closes; clears the media island widget.
+    MediaCleared,
     Volume(volume::VolumeState),
     Microphone(microphone::MicState),
     Peripheral(Vec<peripheral::PeripheralDevice>),
