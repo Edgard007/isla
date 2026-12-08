@@ -312,7 +312,10 @@ fn run() -> Result<()> {
                     ModuleEvent::MediaCleared => island_state.media = None,
                     ModuleEvent::Volume(s) => island_state.volume = Some(s.clone()),
                     ModuleEvent::Microphone(s) => island_state.mic = Some(s.clone()),
-                    ModuleEvent::Peripheral(devs) => island_state.peripherals = devs.clone(),
+                    ModuleEvent::Peripheral(devs) => {
+                        island_state.peripherals = devs.clone();
+                        settings_state.peripherals = devs.clone();
+                    }
                     ModuleEvent::Battery(s) => island_state.battery = Some(s.clone()),
                     ModuleEvent::Stats(s) => island_state.stats = Some(s.clone()),
                     ModuleEvent::Timer(s) => island_state.timer = Some(s.clone()),

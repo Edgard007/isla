@@ -4,7 +4,7 @@ mod provider;
 mod types;
 
 pub use provider::BatteryProvider;
-pub use types::{BatteryInfo, PeripheralDevice, LOW_BATTERY_THRESHOLD};
+pub use types::{BatteryInfo, DeviceKind, PeripheralDevice, LOW_BATTERY_THRESHOLD};
 
 use anyhow::Result;
 use crossbeam_channel::Sender;
