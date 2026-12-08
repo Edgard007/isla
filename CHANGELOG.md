@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Island invisible on hover: winit resets `GWL_EXSTYLE` on every `set_visible` call, wiping
+  `WS_EX_LAYERED`, `WS_EX_TOOLWINDOW`, and `WS_EX_NOACTIVATE`. `apply_overlay_styles` is now
+  called after every `set_visible(true)` to re-assert the correct extended styles.
+- `WS_EX_TOPMOST` could not be applied via `SetWindowLongW` (Windows restriction); fixed by
+  adding a `SetWindowPos(HWND_TOPMOST)` call inside `apply_overlay_styles`.
+- `RUST_LOG=isla=debug` was silently overridden by a hardcoded `add_directive("isla=info")`;
+  replaced with `EnvFilter::builder().with_default_directive(...).from_env_lossy()` so the
+  environment variable takes precedence.
+- Old `config.toml` missing the `peripherals` field caused the entire config to be discarded;
+  added `#[serde(default)]` to that field for backward-compatible deserialization.
+
 ## [Phase 8 — Dynamic Island UI Redesign] (unreleased)
 
 ### Added
