@@ -23,6 +23,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 100% CPU usage when island was hidden: replaced unconditional ControlFlow::Poll with
   ControlFlow::WaitUntil(now + 8ms) when fully hidden
 
+## [Phase 6 — Distribution] (unreleased)
+
+### Added
+- `tray/mod.rs`: Win32 system tray icon (Shell_NotifyIconW) with right-click context menu
+  (Show/Hide Island, Settings, Check for Updates, Quit); uses a message-only HWND thread
+- `updater/mod.rs`: GitHub Releases auto-update checker (ureq); version comparison via
+  dot-split numeric tuples; download-and-launch installer to %TEMP%\isla-setup.exe
+- `install/isla.nsi`: NSIS 3.x installer script — installs to %ProgramFiles64%\Isla,
+  Start Menu + Desktop shortcuts, Add/Remove Programs entry, launches after install,
+  full uninstall section including autostart cleanup
+- `AppEvent::ToggleVisible`, `OpenSettings`, `CheckUpdate`, `UpdateAvailable`:
+  wired from tray menu through the winit event loop
+
 ## [Phase 5 — High Glass + Full Settings] (unreleased)
 
 ### Added

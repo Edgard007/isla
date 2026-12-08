@@ -9,7 +9,9 @@ mod render;
 mod settings;
 mod spring;
 mod theme;
+mod tray;
 mod ui;
+mod updater;
 mod window;
 
 use anyhow::Result;
@@ -52,6 +54,10 @@ pub enum AppEvent {
     ModuleEvent(ModuleEvent),
     ShowBriefly { ms: u64 },
     ConfigChanged,
+    ToggleVisible,
+    OpenSettings,
+    CheckUpdate,
+    UpdateAvailable { version: String, url: String },
     Quit,
 }
 
@@ -189,6 +195,35 @@ fn run() -> Result<()> {
             })?;
     }
 
+    // ── System tray ──────────────────────────────────────────────────────
+    let _tray = match tray::TrayHandle::spawn(el_proxy.clone()) {
+        Ok(h) => Some(h),
+        Err(e) => {
+            warn!("Tray icon failed to start: {e:#}");
+            None
+        }
+    };
+
+    // ── Auto-update check (background, non-blocking) ──────────────────────
+    let el_proxy_upd = el_proxy.clone();
+    if let Err(e) = std::thread::Builder::new()
+        .name("isla-updater".into())
+        .spawn(move || match updater::check_for_update() {
+            Ok(Some(release)) => {
+                if let Some(url) = release.installer_url() {
+                    let _ = el_proxy_upd.send_event(AppEvent::UpdateAvailable {
+                        version: release.tag_name.clone(),
+                        url: url.to_owned(),
+                    });
+                }
+            }
+            Ok(None) => info!("No update available"),
+            Err(e) => warn!("Update check: {e:#}"),
+        })
+    {
+        warn!("Updater thread spawn: {e:#}");
+    }
+
     // ── App state ─────────────────────────────────────────────────────────
     let mut island_state = IslandUiState {
         dark_mode: true,
@@ -302,6 +337,63 @@ fn run() -> Result<()> {
                     set_clickthrough(hwnd, true);
                 }
                 win.request_redraw();
+            }
+            Event::UserEvent(AppEvent::ToggleVisible) => {
+                match &phase {
+                    IslandPhase::Idle => {
+                        phase = IslandPhase::Hovered;
+                        win.set_visible(true);
+                        unsafe {
+                            set_clickthrough(hwnd, false);
+                        }
+                    }
+                    _ => {
+                        phase = IslandPhase::Idle;
+                        win.set_visible(false);
+                    }
+                }
+                win.request_redraw();
+            }
+            Event::UserEvent(AppEvent::OpenSettings) => {
+                settings_state.open = true;
+                phase = IslandPhase::Hovered;
+                win.set_visible(true);
+                unsafe {
+                    set_clickthrough(hwnd, false);
+                }
+                win.request_redraw();
+            }
+            Event::UserEvent(AppEvent::CheckUpdate) => {
+                let el_proxy_upd = el_proxy.clone();
+                if let Err(e) = std::thread::Builder::new()
+                    .name("isla-update-manual".into())
+                    .spawn(move || match updater::check_for_update() {
+                        Ok(Some(release)) => {
+                            if let Some(url) = release.installer_url() {
+                                let _ = el_proxy_upd.send_event(AppEvent::UpdateAvailable {
+                                    version: release.tag_name.clone(),
+                                    url: url.to_owned(),
+                                });
+                            }
+                        }
+                        Ok(None) => info!("Already on latest version"),
+                        Err(e) => warn!("Update check: {e:#}"),
+                    })
+                {
+                    warn!("Manual update check spawn: {e:#}");
+                }
+            }
+            Event::UserEvent(AppEvent::UpdateAvailable { version, url }) => {
+                info!("Update available: {version} — downloading from {url}");
+                let url = url.clone();
+                std::thread::Builder::new()
+                    .name("isla-update-dl".into())
+                    .spawn(move || {
+                        if let Err(e) = updater::download_and_launch(&url) {
+                            warn!("Update download: {e:#}");
+                        }
+                    })
+                    .ok();
             }
             Event::UserEvent(AppEvent::ConfigChanged) => {
                 let new_cfg = config::load();
