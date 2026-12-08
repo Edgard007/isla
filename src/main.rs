@@ -47,7 +47,7 @@ use crate::{
         TOP_MARGIN,
     },
     ui::{IslandAction, IslandUiState},
-    window::{reposition_overlay, set_clickthrough, ActivationRect},
+    window::{reposition_overlay, set_clickthrough, ActivationRect, PersistenceRect, PillGeometry},
 };
 
 /// Custom winit events for cross-thread signalling.
@@ -296,16 +296,14 @@ fn run() -> Result<()> {
                 win.request_redraw();
             }
             Event::UserEvent(AppEvent::HoverLeft) => {
+                // The low-level hook fires HoverLeft when the cursor leaves the
+                // narrow activation strip. That is too aggressive when the pill is
+                // expanded — the cursor is still over the pill body. The polled
+                // persistence-rect check in AboutToWait is the authoritative gate;
+                // we only retarget springs here, not set click-through.
                 if matches!(phase, IslandPhase::Hovered) {
                     spring_width.retarget(SpringConfig::COLLAPSE);
                     spring_height.retarget(SpringConfig::COLLAPSE);
-                    let delay = cfg.lock().timing.hide_delay_ms;
-                    phase = IslandPhase::Hiding {
-                        until: Instant::now() + Duration::from_millis(delay),
-                    };
-                    unsafe {
-                        set_clickthrough(hwnd, true);
-                    }
                 }
             }
             Event::UserEvent(AppEvent::ModuleEvent(ref ev)) => {
@@ -612,25 +610,48 @@ fn run() -> Result<()> {
 
                 // ── Cursor polling ─────────────────────────────────────────
                 if !demo_mode {
-                    let in_zone = hover::cursor_in_zone(&zone);
-                    if in_zone {
-                        if !matches!(phase, IslandPhase::Hovered) {
-                            info!("HoverEntered — showing island (polled)");
-                            phase = IslandPhase::Hovered;
-                            win.set_visible(true);
-                            unsafe {
-                                set_clickthrough(hwnd, false);
-                            }
-                            win.request_redraw();
+                    let in_open_zone = hover::cursor_in_zone(&zone);
+
+                    // When visible, the cursor must leave the larger pill + margin rect
+                    // (not just the narrow activation strip) before hiding begins.
+                    // This is the hysteresis: open zone is small, stay-open zone is big.
+                    let persist_rect = PersistenceRect::from_pill(&PillGeometry {
+                        win_x: island_screen_pos.0,
+                        win_y: island_screen_pos.1,
+                        pill_x: island_state.pill_x,
+                        pill_y: crate::theme::TOP_MARGIN,
+                        pill_w: island_state.pill_w,
+                        pill_h: island_state.pill_h,
+                        dpi: zone.dpi,
+                        margin_lp: 16.0,
+                    });
+                    let mut cursor_pt = windows::Win32::Foundation::POINT::default();
+                    // SAFETY: GetCursorPos never fails with a valid pointer.
+                    unsafe {
+                        let _ =
+                            windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor_pt);
+                    }
+                    let in_persist = persist_rect.contains_point(cursor_pt);
+
+                    if in_open_zone && !matches!(phase, IslandPhase::Hovered) {
+                        info!("HoverEntered — showing island");
+                        phase = IslandPhase::Hovered;
+                        win.set_visible(true);
+                        unsafe {
+                            set_clickthrough(hwnd, false);
                         }
-                    } else if matches!(phase, IslandPhase::Hovered) {
+                        win.request_redraw();
+                    } else if !in_persist
+                        && !cursor_button_down()
+                        && matches!(phase, IslandPhase::Hovered)
+                    {
+                        // Cursor left the pill + margin; start the hide countdown.
                         let delay = cfg.lock().timing.hide_delay_ms;
                         phase = IslandPhase::Hiding {
                             until: now + Duration::from_millis(delay),
                         };
-                        unsafe {
-                            set_clickthrough(hwnd, true);
-                        }
+                        // Keep click-through OFF while still animating collapse so the
+                        // user can re-hover before it finishes hiding.
                     }
                 }
 
@@ -741,12 +762,15 @@ fn run() -> Result<()> {
                 island_state.pill_x = pill_x;
                 island_state.reduce_motion = reduce_motion;
 
-                // Hide window once alpha spring fully settles to 0.
+                // Once fully hidden, make window click-through and invisible.
                 if matches!(phase, IslandPhase::Idle)
                     && spring_alpha.is_settled(0.0)
                     && (!demo_mode || demo_step == 0)
                 {
                     win.set_visible(false);
+                    unsafe {
+                        set_clickthrough(hwnd, true);
+                    }
                 }
 
                 let animating = !spring_width.is_settled(width_target)
@@ -935,6 +959,22 @@ fn system_animations_enabled() -> bool {
     }
     .is_ok();
     !ok || enabled.as_bool()
+}
+
+/// Returns true if any primary mouse button is currently held.
+/// Used to prevent hiding the island while the user is dragging a slider.
+fn cursor_button_down() -> bool {
+    // SAFETY: GetKeyState is always safe with a valid virtual-key code.
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+        };
+        let lb = GetKeyState(VK_LBUTTON.0 as i32);
+        let rb = GetKeyState(VK_RBUTTON.0 as i32);
+        let mb = GetKeyState(VK_MBUTTON.0 as i32);
+        // High bit set = key is pressed.
+        (lb | rb | mb) & (u16::MAX as i16 ^ i16::MAX) != 0
+    }
 }
 
 fn set_autostart(enable: bool) -> Result<()> {

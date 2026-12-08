@@ -39,7 +39,7 @@ pub struct TimingConfig {
 impl Default for TimingConfig {
     fn default() -> Self {
         Self {
-            hide_delay_ms: 400,
+            hide_delay_ms: 700,
             notification_show_ms: 2000,
             show_anim_ms: 180,
             hide_anim_ms: 220,
