@@ -31,16 +31,25 @@ pub struct TimingConfig {
     pub hide_delay_ms: u64,
     /// ms to show for notification events (no hover)
     pub notification_show_ms: u64,
+    /// ms to keep showing after media is paused/stopped before auto-hiding
+    #[serde(default = "TimingConfig::default_paused_show_ms")]
+    pub paused_show_ms: u64,
     /// ms for show animation
     pub show_anim_ms: u64,
     /// ms for hide animation
     pub hide_anim_ms: u64,
+}
+impl TimingConfig {
+    fn default_paused_show_ms() -> u64 {
+        3000
+    }
 }
 impl Default for TimingConfig {
     fn default() -> Self {
         Self {
             hide_delay_ms: 700,
             notification_show_ms: 2000,
+            paused_show_ms: Self::default_paused_show_ms(),
             show_anim_ms: 180,
             hide_anim_ms: 220,
         }

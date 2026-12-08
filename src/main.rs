@@ -311,7 +311,23 @@ fn run() -> Result<()> {
             }
             Event::UserEvent(AppEvent::ModuleEvent(ref ev)) => {
                 match ev {
-                    ModuleEvent::Media(s) => island_state.media = Some(s.clone()),
+                    ModuleEvent::Media(s) => {
+                        // When media transitions to Paused (not Playing), show briefly then
+                        // auto-hide after the configurable paused_show_ms window.
+                        if s.play_state == modules::media::PlayState::Paused
+                            && !matches!(phase, IslandPhase::Hovered)
+                        {
+                            let ms = cfg.lock().timing.paused_show_ms;
+                            phase = IslandPhase::Notify {
+                                until: Instant::now() + Duration::from_millis(ms),
+                            };
+                            win.set_visible(true);
+                            unsafe {
+                                set_clickthrough(hwnd, true);
+                            }
+                        }
+                        island_state.media = Some(s.clone());
+                    }
                     ModuleEvent::MediaCleared => island_state.media = None,
                     ModuleEvent::Volume(s) => island_state.volume = Some(s.clone()),
                     ModuleEvent::Microphone(s) => island_state.mic = Some(s.clone()),
