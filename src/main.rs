@@ -26,7 +26,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 use tracing_subscriber::EnvFilter;
 use windows::Win32::{Foundation::HWND, System::Threading::CreateMutexW};
 use winit::{
@@ -304,6 +304,7 @@ fn run() -> Result<()> {
         match event {
             // ── Custom user events ─────────────────────────────────────────
             Event::UserEvent(AppEvent::HoverEntered) => {
+                debug!("phase: {:?} -> Hovered (hover entered)", phase);
                 spring_width.retarget(SpringConfig::EXPAND);
                 spring_height.retarget(SpringConfig::EXPAND);
                 spring_alpha.retarget(SpringConfig::REVEAL);
@@ -334,6 +335,7 @@ fn run() -> Result<()> {
                             && !matches!(phase, IslandPhase::Hovered)
                         {
                             let ms = cfg.lock().timing.paused_show_ms;
+                            debug!("phase: {:?} -> Notify (media paused, {}ms)", phase, ms);
                             phase = IslandPhase::Notify {
                                 until: Instant::now() + Duration::from_millis(ms),
                             };
@@ -366,6 +368,7 @@ fn run() -> Result<()> {
                         } else {
                             cfg.lock().timing.notification_show_ms
                         };
+                        debug!("phase: {:?} -> Notify (ShowBriefly {}ms)", phase, show_ms);
                         phase = IslandPhase::Notify {
                             until: Instant::now() + Duration::from_millis(show_ms),
                         };
@@ -383,6 +386,7 @@ fn run() -> Result<()> {
                 } else {
                     cfg.lock().timing.notification_show_ms
                 };
+                debug!("phase: {:?} -> Notify (ShowBriefly {}ms)", phase, dur);
                 phase = IslandPhase::Notify {
                     until: Instant::now() + Duration::from_millis(dur),
                 };
@@ -395,6 +399,7 @@ fn run() -> Result<()> {
             Event::UserEvent(AppEvent::ToggleVisible) => {
                 match &phase {
                     IslandPhase::Idle => {
+                        debug!("phase: Idle -> Hovered (ToggleVisible)");
                         phase = IslandPhase::Hovered;
                         win.set_visible(true);
                         unsafe {
@@ -402,6 +407,7 @@ fn run() -> Result<()> {
                         }
                     }
                     _ => {
+                        debug!("phase: {:?} -> Idle (ToggleVisible)", phase);
                         phase = IslandPhase::Idle;
                         win.set_visible(false);
                     }
@@ -410,6 +416,7 @@ fn run() -> Result<()> {
             }
             // Hide island without quitting; resumes when cursor re-enters activation zone.
             Event::UserEvent(AppEvent::PauseIsland) => {
+                debug!("phase: {:?} -> Idle (PauseIsland)", phase);
                 phase = IslandPhase::Idle;
                 win.set_visible(false);
                 unsafe {
@@ -418,6 +425,7 @@ fn run() -> Result<()> {
                 win.request_redraw();
             }
             Event::UserEvent(AppEvent::OpenSettings) => {
+                debug!("phase: {:?} -> Hovered (OpenSettings)", phase);
                 settings_state.open = true;
                 phase = IslandPhase::Hovered;
                 win.set_visible(true);
@@ -696,6 +704,7 @@ fn run() -> Result<()> {
 
                     if in_open_zone && !matches!(phase, IslandPhase::Hovered) {
                         info!("HoverEntered — showing island");
+                        debug!("phase: {:?} -> Hovered (cursor in zone)", phase);
                         phase = IslandPhase::Hovered;
                         win.set_visible(true);
                         unsafe {
@@ -708,6 +717,7 @@ fn run() -> Result<()> {
                     {
                         // Cursor left the pill + margin; start the hide countdown.
                         let delay = cfg.lock().timing.hide_delay_ms;
+                        debug!("phase: Hovered -> Hiding (cursor left, {}ms)", delay);
                         phase = IslandPhase::Hiding {
                             until: now + Duration::from_millis(delay),
                         };
@@ -719,10 +729,12 @@ fn run() -> Result<()> {
                 // ── State machine transitions ──────────────────────────────
                 match &phase.clone() {
                     IslandPhase::Hiding { until } if now >= *until => {
+                        debug!("phase: Hiding -> Idle (timeout)");
                         phase = IslandPhase::Idle;
                     }
                     IslandPhase::Notify { until } if now >= *until => {
                         let delay = cfg.lock().timing.hide_delay_ms;
+                        debug!("phase: Notify -> Hiding (expired, {}ms)", delay);
                         phase = IslandPhase::Hiding {
                             until: now + Duration::from_millis(delay),
                         };
