@@ -285,6 +285,7 @@ fn run() -> Result<()> {
         island_state.media = Some(modules::media::MediaState {
             title: "Blinding Lights".into(),
             artist: "The Weeknd".into(),
+            app_name: "Spotify".into(),
             play_state: modules::media::PlayState::Playing,
             is_playing: true,
             position_s: 42.0,
