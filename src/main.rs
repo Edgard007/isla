@@ -90,6 +90,22 @@ fn main() {
         .with_env_filter(EnvFilter::from_default_env().add_directive("isla=info".parse().unwrap()))
         .init();
 
+    // Log panics via tracing before the process unwinds, so the error appears
+    // in the log file even when the console is not visible (release builds).
+    std::panic::set_hook(Box::new(|info| {
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_else(|| "<unknown>".into());
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(|s| s.as_str()))
+            .unwrap_or("<non-string panic>");
+        error!("panic at {location}: {payload}");
+    }));
+
     if let Err(e) = run() {
         error!("Fatal: {e:#}");
         std::process::exit(1);
