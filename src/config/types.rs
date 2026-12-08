@@ -123,7 +123,7 @@ impl Default for IslandConfig {
             activation_zone: ActivationZone::default(),
             timing: TimingConfig::default(),
             modules: ModulesConfig::default_enabled(),
-            autostart: false,
+            autostart: true,
             capture_fps_limit: 30,
         }
     }
