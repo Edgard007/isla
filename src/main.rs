@@ -48,8 +48,8 @@ use crate::{
     },
     ui::{IslandAction, IslandUiState},
     window::{
-        apply_overlay_styles, reposition_overlay, set_clickthrough, ActivationRect,
-        PersistenceRect, PillGeometry,
+        apply_overlay_styles, reposition_overlay, resize_for_settings, set_clickthrough,
+        ActivationRect, PersistenceRect, PillGeometry,
     },
 };
 
@@ -275,6 +275,8 @@ fn run() -> Result<()> {
     let mut initial_render_done = false;
     let mut last_capture = Instant::now();
     let mut island_screen_pos: (i32, i32) = (0, 0);
+    // Track settings open state so we can resize the HWND to fit the panel.
+    let mut settings_prev_open = false;
     // Demo cycling state.
     let mut demo_step: usize = 0;
     let mut demo_step_at = Instant::now() + Duration::from_millis(800);
@@ -713,6 +715,30 @@ fn run() -> Result<()> {
                 // WS_EX_NOACTIVATE prevents most paths but be defensive.
                 if phase.is_visible() && win.is_minimized() == Some(true) {
                     win.set_minimized(false);
+                }
+
+                // Resize the overlay when the settings panel opens or closes.
+                // The settings window (580 × 480 lp) needs a larger canvas than the
+                // normal island overlay (CANVAS_W × CANVAS_H).
+                if settings_state.open != settings_prev_open {
+                    settings_prev_open = settings_state.open;
+                    if settings_state.open {
+                        // SAFETY: hwnd is a valid overlay window handle.
+                        unsafe {
+                            if let Err(e) = apply_overlay_styles(hwnd) {
+                                warn!("overlay styles (settings open): {e:#}");
+                            }
+                            resize_for_settings(hwnd, zone.dpi);
+                        }
+                        win.set_visible(true);
+                        // Hide the glass pill while settings is showing.
+                        spring_alpha.snap(0.0);
+                    } else {
+                        // Restore the normal island overlay dimensions and position.
+                        unsafe {
+                            reposition_overlay(hwnd, &cfg.lock());
+                        }
+                    }
                 }
 
                 // Track island screen position for High glass capture.

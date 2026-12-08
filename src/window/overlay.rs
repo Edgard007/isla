@@ -98,6 +98,32 @@ pub unsafe fn set_clickthrough(hwnd: HWND, enable: bool) {
     SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex as i32);
 }
 
+/// Resize the overlay to fit the settings panel (640 × 540 logical px), centred on the
+/// monitor that contains the island.
+///
+/// SAFETY: hwnd must be a valid, live window handle.
+pub unsafe fn resize_for_settings(hwnd: HWND, dpi: u32) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    let scale = dpi as f64 / 96.0;
+    // 640 × 540 logical pixels — large enough to contain the 580 × 480 settings panel
+    // with 30 px margin on each side.
+    let w = (640.0 * scale) as i32;
+    let h = (540.0 * scale) as i32;
+    let screen_w = GetSystemMetrics(SM_CXSCREEN);
+    let screen_h = GetSystemMetrics(SM_CYSCREEN);
+    let x = (screen_w - w) / 2;
+    let y = (screen_h - h) / 2;
+    let _ = SetWindowPos(
+        hwnd,
+        HWND_TOPMOST,
+        x,
+        y,
+        w,
+        h,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+    );
+}
+
 /// SAFETY: hwnd must be valid.
 pub unsafe fn reposition_overlay(hwnd: HWND, cfg: &IslandConfig) {
     let zone = ActivationRect::compute(cfg);
