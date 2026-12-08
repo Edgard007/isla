@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [Phase 8 — Dynamic Island UI Redesign] (unreleased)
+
+### Added
+- `theme.rs`: comprehensive design token set — Segoe UI Variable + MDL2 icon fonts,
+  4 px spacing grid, semantic color palette, tabular number sizes, concentric radii
+- `spring.rs`: `SpringConfig` named presets (EXPAND/COLLAPSE/REVEAL/BUTTON);
+  `Spring::with_config()`, `Spring::retarget()` for velocity-inherited interruptions
+- Three independent springs (width, height, alpha) replace the single expand_t float;
+  pill dimensions computed each frame and fed into both egui layout and WGSL uniforms
+- Glass shader: aspect-ratio-corrected SDF (`uv_ar = vec2(uv.x * asp, uv.y)`) so pill
+  corners remain circular at all aspect ratios; near-black base (`0.012, 0.012, 0.016`)
+  with subtle rim light, shimmer sweep, and specular highlight on top
+- `island_aspect` uniform replaces unused `expand_t` in GlassUniforms (same byte offset)
+- Dynamic `island_rect` uniform updated every frame to match current pill position/size
+- Expanded-state layout: media section (album art, title/artist, playback controls,
+  progress bar), volume/mic section (animated waveform, mute, level %), extras section
+  (timer, battery, brightness, DND, stats, peripherals, settings)
+- Content stagger: each expanded section fades in at a different `height_t` threshold
+  (slots 0-3, 30 ms equivalent delay per slot)
+- Animated waveform bars using `ctx.input(|i| i.time)`; idle-0 frame budget respected
+  via `ctx.request_repaint()` only while playing
+- Reduce-motion support: reads `SPI_GETCLIENTAREAANIMATION`; springs snap instead of
+  animate when system animations are disabled
+- `--demo` flag: cycles through 6 island states (compact media, compact timer, compact
+  mic, expanded media, expanded volume/mic, hidden) on a 2-3 s timer loop
+- Overlay canvas enlarged to 400×200 logical px; pill floats inside the transparent
+  canvas; areas outside the pill are click-through via premultiplied alpha
+
+### Changed
+- Overlay window size: 300×36 → 400×200 logical px
+- `spring_expand` (single spring) → three springs: `spring_width`, `spring_height`,
+  `spring_alpha` with tuned configs per transition direction
+
 ### Added
 - Initial project structure: overlay window, wgpu renderer, Liquid Glass shader
 - Activation zone: cursor polling via GetCursorPos, 125 Hz idle loop
