@@ -6,53 +6,90 @@ A macOS-style Dynamic Island overlay for Windows 10 and 11, built with Rust, wgp
 
 ## Screenshots
 
-> _Placeholder — screenshots will be added after the UI redesign._
+> _Screenshots will be added in a future release._
 
 ---
 
 ## Features
 
-- Pill-shaped overlay anchored to the top-centre of any monitor.
-- Liquid Glass material: Blinn-Phong specular, edge refraction, shimmer.
-- Three glass levels: Performance (flat tint), Basic (DWM acrylic), High (screen capture).
-- Modules: Media (SMTC), Volume (WASAPI), Microphone (WASAPI). More planned.
-- Hover to expand; hides automatically after a configurable delay.
-- Config hot-reload from `%APPDATA%\Isla\config.toml`.
-- Single-instance guard; optional autostart via registry.
-- Respects the display refresh rate; idle CPU near zero.
+### Working
+
+| Feature | Status | Notes |
+|---|---|---|
+| Liquid Glass overlay | Stable | Three levels: Performance (tint), Basic (DWM acrylic), High (screen capture) |
+| Spring animations | Stable | Independent springs for width, height, alpha |
+| Hover expand / auto-hide | Stable | Hysteresis zone prevents flicker while cursor is inside pill |
+| Media (SMTC) | Stable | Subscribes to `PlaybackInfoChanged`; never shows stale play state |
+| Volume (WASAPI) | Stable | System default output device |
+| Microphone (WASAPI) | Stable | Mute state of default capture device |
+| System battery | Stable | Laptop battery via Windows Power API |
+| Brightness | Stable | DDC/CI only — requires a compatible external monitor |
+| Timer / Pomodoro | Stable | 25-min Pomodoro preset; custom durations via config |
+| Clipboard | Stable | Most recent clipboard text, truncated |
+| System stats | Stable | CPU %, RAM %, net kB/s (GetIfTable2) |
+| Do Not Disturb | Stable | Reads Windows Focus Assist state |
+| Calendar | Stable | Current date and time widget |
+| Color picker | Stable | Pixel color sampled under cursor |
+| App launcher | Stable | Recent apps from shell recent items |
+| Peripheral battery | Stable | Logitech wireless via HID++ 2.0 (Unifying / Bolt / Lightspeed receivers) |
+| Settings window | Stable | Sidebar nav, card groups, iOS-style toggles |
+| Config hot-reload | Stable | Watches `%APPDATA%\Isla\config.toml` |
+| Autostart | Stable | HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run |
+| Single-instance guard | Stable | Named mutex |
+
+### Not yet implemented
+
+| Feature | Config flag | Notes |
+|---|---|---|
+| File tray | `file_tray` | Planned |
+| Screen capture shortcut | `screen_capture` | Planned |
+| Native OSD suppress | `native_osd_hide` | Suppress Windows volume/brightness overlay |
+| Keyboard indicator | `keyboard_indicator` | Caps Lock / Num Lock LED state |
 
 ---
 
 ## Requirements
 
-| Requirement | Version |
-|---|---|
-| Windows | 10 version 1903+ or 11 |
-| Rust (stable) | 1.75+ |
-| Visual Studio Build Tools | 2022 (MSVC v143 + Windows 11 SDK) |
+| Requirement | Minimum | Notes |
+|---|---|---|
+| Windows | 10 v1903 (19H1) | Win11 22H2+ recommended for best glass |
+| Windows (High glass) | 11 22H2+ | `Graphics.Capture` API required |
+| Rust (stable) | 1.75 | |
+| VS Build Tools | 2022 (v143) | MSVC + Windows 11 SDK |
+| Monitor (Brightness) | DDC/CI | Not all monitors support DDC/CI |
+| Peripheral (HID++) | Logitech receiver | Unifying, Bolt, or Lightspeed USB receiver |
+
+---
+
+## Known limitations
+
+- **G HUB / Logi Options+**: these apps hold the Logitech receiver with exclusive access, blocking Isla from reading battery levels. Quit G HUB before launching Isla. Settings > Peripherals shows an amber "Blocked" badge when this is detected.
+- **Redragon 2.4 GHz**: proprietary wireless protocol, not publicly documented. Battery level unavailable.
+- **Brightness on laptops**: the `BrightnessModule` uses DDC/CI (`SetVCPFeature`), which typically does not work on internal laptop panels. External monitors with DDC/CI support work correctly.
+- **High glass level**: requires Windows.Graphics.Capture (Win11 22H2+). Falls back to Basic on older systems.
+- **WH_MOUSE_LL hook**: some security software (EDR, antivirus) suppresses low-level mouse hooks. Isla falls back to `GetCursorPos` polling at ~125 Hz.
 
 ---
 
 ## Build
 
 ```powershell
-# Install Rust
 winget install Rustlang.Rustup
-
-# Install VS Build Tools (MSVC + Windows SDK)
 winget install Microsoft.VisualStudio.2022.BuildTools
 
-# Clone and build
 git clone https://github.com/Edgard007/isla.git
 cd isla
 cargo build --release
-
-# Run
 .\target\release\isla.exe
 ```
 
-The binary writes its default config on first run:
-`%APPDATA%\Isla\config.toml`
+Demo mode (no Windows APIs required):
+
+```powershell
+.\target\release\isla.exe --demo
+```
+
+The binary writes its default config on first run: `%APPDATA%\Isla\config.toml`
 
 ---
 
@@ -63,28 +100,17 @@ isla/
   src/
     main.rs         -- event loop, control flow, app state
     config/         -- IslandConfig, hot-reload watcher
-    window/         -- WS_EX_LAYERED overlay, activation rect
+    window/         -- WS_EX_LAYERED overlay, PersistenceRect, hysteresis
     hover/          -- cursor polling + WH_MOUSE_LL hook
     render/         -- wgpu Renderer, GlassPipeline, WGSL shader
     ui/             -- egui island view, design tokens
-    modules/        -- Media, Volume, Microphone (trait IslandModule)
-    settings/       -- settings panel
+    modules/        -- IslandModule trait + all module implementations
+    settings/       -- settings panel (sidebar, cards, toggles)
+    spring/         -- spring physics for animations
   docs/
     RULES.md        -- mandatory development rules
+    qa/             -- QA gate reports
 ```
-
-**Rendering pipeline**
-
-1. `wgpu` renders the glass material (clear-to-transparent → glass pass).
-2. `egui-wgpu` composites the UI on top (load → blend).
-3. `WS_EX_LAYERED` + `CompositeAlphaMode::PreMultiplied` provides per-pixel
-   transparency without a chroma key.
-
-**Hover detection**
-
-`GetCursorPos` polled at ~125 Hz in `AboutToWait` when the island is hidden
-(`ControlFlow::WaitUntil`). A `WH_MOUSE_LL` hook runs in parallel as a
-secondary path, though some security software suppresses it.
 
 ---
 
@@ -105,28 +131,35 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/):
 
 ---
 
-## Roadmap
+## CHANGELOG
 
-- [x] Phase 1 — Overlay window, Liquid Glass shader, Media/Volume/Mic modules
-- [ ] Phase 2 — Spring animations, explicit state machine, UI redesign
-- [ ] Phase 3 — Brightness, Timer/Pomodoro, Clipboard, Battery, System stats
-- [ ] Phase 4 — File tray, Launcher, Do-not-disturb, Calendar, Color picker
-- [ ] Phase 5 — High glass level (Windows.Graphics.Capture), Settings window
-- [ ] Phase 6 — Installer, auto-update, system tray
+### v0.2.0
+
+**Bugs fixed**
+
+- **Media stale state** (bugfix/9): Subscribing to `PlaybackInfoChanged` per GSMTC session ensures the island never shows "playing" after music is paused or the last app closes. Added `MediaCleared` event to clear the widget when no session is active.
+- **Island hiding while in use** (bugfix/10): Separated the narrow activation strip (300x6 logical px) from the stay-open zone (expanded pill physical bounds + 16 px margin). `hide_delay_ms` raised 400 ms -> 700 ms. Click-through (`WS_EX_TRANSPARENT`) is now deferred until the alpha spring settles to zero.
+- **Peripheral battery blocked** (bugfix/12): `scan_all()` runs at startup and stores per-device HID verdicts. Settings > Peripherals shows a "HID Diagnosis" card explaining blocked receivers, non-HID++ interfaces, and unsupported vendors (e.g. Redragon).
+
+**Features added**
+
+- **Settings redesign** (feature/11): Sidebar navigation (General / Appearance / Modules / Peripherals / Advanced / About), card-grouped content, iOS-style animated toggles with spring physics, design tokens from `theme.rs`.
+- **Module audit** (feature/13): Network stats via `GetIfTable2` (kB/s, summed across non-loopback interfaces). Dead config flags (`file_tray`, `screen_capture`) now shown as "Not yet implemented" in Settings > Modules. Clipboard snippet, color-picker hex, and launcher app chips now visible in the expanded island.
+
+### v0.1.0
+
+Initial release: overlay window, Liquid Glass shader, Media / Volume / Microphone modules, spring animations, settings panel foundation.
 
 ---
 
-## Developed with AI
+## Roadmap
 
-Isla is built with **vibe coding**: the architecture, requirements, and every
-technical decision are directed by the author; AI tooling (Claude) acts as a
-productivity accelerator, much like a compiler or a linter.
-
-The code produced through this process is held to strict engineering standards:
-SOLID principles, Clean Code, idiomatic Rust, `cargo clippy -- -D warnings`,
-unit and integration tests, and human review of every change. The goal is to
-demonstrate that AI-assisted development, under disciplined human direction,
-can produce maintainable, performant, production-quality software.
+- [x] Phase 1 — Overlay, Liquid Glass, Media/Volume/Mic
+- [x] Phase 2 — Spring animations, explicit state machine
+- [x] Phase 3 — Brightness, Timer, Clipboard, Battery, Stats, Settings redesign, Peripheral battery
+- [x] Phase 4 — Launcher, DND, Calendar, Color picker, Net stats, Module audit
+- [ ] Phase 5 — File tray, Screen capture, Native OSD suppress, Keyboard indicator
+- [ ] Phase 6 — Installer, auto-update, MSI/MSIX package
 
 ---
 
