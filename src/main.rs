@@ -235,6 +235,8 @@ fn run() -> Result<()> {
         ..IslandUiState::default()
     };
     let mut settings_state = SettingsState::new(cfg.lock().clone());
+    // Run HID diagnosis once at startup (non-blocking — fast enumeration only).
+    settings_state.hid_diag = modules::peripheral::diagnosis::scan_all();
 
     // Three springs: width/height expand the pill shape, alpha fades it in/out.
     let mut spring_width = Spring::with_config(SpringConfig::EXPAND);

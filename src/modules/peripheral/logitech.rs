@@ -7,11 +7,11 @@ use super::{
     types::{BatteryInfo, DeviceKind, PeripheralDevice},
 };
 
-const LOGITECH_VID: u16 = 0x046D;
+pub const LOGITECH_VID: u16 = 0x046D;
 
 /// USB product IDs for known 2.4 GHz receivers.
 /// Source: Solaar project (GPL-2.0), receiver_descriptors.py.
-const RECEIVER_PIDS: &[u16] = &[
+pub const RECEIVER_PIDS: &[u16] = &[
     0xC52B, // Unifying
     0xC532, // Unifying nano
     0xC534, // Unifying nano 2
